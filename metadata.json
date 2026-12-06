@@ -1,0 +1,6 @@
+{
+  "name": "APT ERP + WMS — Unified Business Management System",
+  "description": "Enterprise Unified Resource Planning and Warehouse Management System for APT Commercial Trading Company.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
