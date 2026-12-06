@@ -8,6 +8,7 @@ interface LoginViewProps {
   requiresAdminSetup: boolean;
   adminEmail: string;
   backendOffline?: boolean;
+  embeddedMode?: boolean;
   onRetryConnection?: () => Promise<void> | void;
   lang: Language;
   onToggleLang: () => void;
@@ -18,6 +19,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   requiresAdminSetup,
   adminEmail,
   backendOffline = false,
+  embeddedMode = false,
   onRetryConnection,
   lang,
   onToggleLang,
@@ -28,15 +30,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl() || 'http://localhost:3000');
+  const [showRemotePanel, setShowRemotePanel] = useState(false);
   const [connectingServer, setConnectingServer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handleConnectServer = async () => {
+  const handleConnectServer = async (overrideUrl?: string) => {
     setError('');
     setConnectingServer(true);
     try {
-      setApiBaseUrl(serverUrl);
+      setApiBaseUrl(overrideUrl !== undefined ? overrideUrl : serverUrl);
       if (onRetryConnection) {
         await onRetryConnection();
       }
@@ -132,21 +135,26 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
           </div>
 
-          {backendOffline && (
+          {(backendOffline || showRemotePanel) && (
             <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-2">
-              <div className="flex items-center gap-1.5 font-semibold">
-                <Server className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {lang === 'ar'
-                    ? 'ربط واجهة GitHub Pages بخادم الـ API (Express + SQLite)'
-                    : 'Connect Static Frontend to Node.js API Server'}
+              <div className="flex items-center justify-between gap-2 font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {lang === 'ar' ? 'الاتصال بخادم API خارجي' : 'Connect Remote Node.js API Server'}
+                  </span>
                 </span>
+                {backendOffline && (
+                  <button
+                    type="button"
+                    disabled={connectingServer}
+                    onClick={() => handleConnectServer('')}
+                    className="text-[11px] font-medium underline text-amber-900 hover:text-amber-700"
+                  >
+                    {lang === 'ar' ? 'استخدام قاعدة المتصفح' : 'Use Browser DB'}
+                  </button>
+                )}
               </div>
-              <p className="text-[11px] leading-relaxed text-amber-800">
-                {lang === 'ar'
-                  ? 'استضافة GitHub Pages تعرض الواجهة فقط. قم بتشغيل الخادم (npm start) ثم أدخل عنوان الخادم أدناه أو حدده في متغير VITE_API_BASE_URL:'
-                  : 'Static hosting serves the UI only. Start the Express + SQLite server (`npm start`) and enter its URL below (or set `VITE_API_BASE_URL` in GitHub repo variables):'}
-              </p>
               <div className="flex items-center gap-1.5">
                 <input
                   type="url"
@@ -158,7 +166,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <button
                   type="button"
                   disabled={connectingServer}
-                  onClick={handleConnectServer}
+                  onClick={() => handleConnectServer()}
                   className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#0F172A] text-white hover:bg-[#1E293B] disabled:opacity-50 shrink-0"
                 >
                   {connectingServer ? '...' : lang === 'ar' ? 'اتصال' : 'Connect'}
@@ -223,8 +231,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </button>
         </form>
 
-        <div className="px-6 py-3 border-t border-[#E5E7EB] bg-[#F8FAFC] text-[11px] text-[#64748B] flex items-center justify-between">
+        <div className="px-6 py-3 border-t border-[#E5E7EB] bg-[#F8FAFC] text-[11px] text-[#64748B] flex items-center justify-between gap-2">
           <span>{t.oneSource}</span>
+          {embeddedMode && !backendOffline && (
+            <button
+              type="button"
+              onClick={() => setShowRemotePanel((v) => !v)}
+              className="text-[11px] font-medium text-[#2563EB] hover:underline shrink-0"
+            >
+              {showRemotePanel
+                ? lang === 'ar'
+                  ? 'إخفاء رابط الخادم'
+                  : 'Hide Server'
+                : lang === 'ar'
+                ? 'ربط خادم خارجي'
+                : 'Remote Server'}
+            </button>
+          )}
         </div>
       </div>
     </div>

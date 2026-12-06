@@ -7,9 +7,18 @@ export default defineConfig(() => {
   return {
     base: './',
     plugins: [react(), tailwindcss()],
+    define: {
+      'process.env.APT_ADMIN_PASSCODE': JSON.stringify(''),
+      'process.cwd': '(() => "/")',
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
+        'node:sqlite': path.resolve(import.meta.dirname, 'src/browserBackend/nodeSqliteShim.ts'),
+        'node:crypto': path.resolve(import.meta.dirname, 'src/browserBackend/nodeCryptoShim.ts'),
+        'node:fs': path.resolve(import.meta.dirname, 'src/browserBackend/nodeFsPathShim.ts'),
+        'node:path': path.resolve(import.meta.dirname, 'src/browserBackend/nodeFsPathShim.ts'),
+        express: path.resolve(import.meta.dirname, 'src/browserBackend/expressShim.ts'),
       },
     },
     server: {

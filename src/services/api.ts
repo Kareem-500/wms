@@ -36,6 +36,15 @@ function resolveInitialApiBase(): string {
 }
 
 let apiBaseUrl: string = resolveInitialApiBase();
+let embeddedMode = false;
+
+export function isEmbeddedMode(): boolean {
+  return embeddedMode;
+}
+
+export function resetEmbeddedMode(): void {
+  embeddedMode = false;
+}
 
 export function getApiBaseUrl(): string {
   return apiBaseUrl;
@@ -44,6 +53,7 @@ export function getApiBaseUrl(): string {
 export function setApiBaseUrl(url: string): void {
   const cleaned = url.trim() ? normalizeBaseUrl(url) : '';
   apiBaseUrl = cleaned;
+  embeddedMode = false;
   if (typeof window !== 'undefined') {
     try {
       if (cleaned) {
@@ -77,6 +87,25 @@ export class ApiError extends Error {
   }
 }
 
+async function runEmbedded<T>(
+  path: string,
+  method: string,
+  headers: Record<string, string>,
+  body: unknown
+): Promise<T> {
+  const { dispatchEmbeddedRequest } = await import('../browserBackend/embeddedServer');
+  const result = await dispatchEmbeddedRequest(method, path, headers, body);
+  if (result.status === 401 && path !== '/auth/login' && path !== '/auth/bootstrap-admin') {
+    authToken = null;
+    if (onUnauthorizedCallback) onUnauthorizedCallback();
+  }
+  const data = (result.data && typeof result.data === 'object' ? result.data : {}) as Record<string, unknown>;
+  if (result.status >= 400) {
+    throw new ApiError(result.status, (data.error as string) || `Request failed (${result.status})`);
+  }
+  return result.data as T;
+}
+
 export async function apiRequest<T = unknown>(
   path: string,
   options: {
@@ -84,6 +113,7 @@ export async function apiRequest<T = unknown>(
     body?: unknown;
   } = {}
 ): Promise<T> {
+  const method = options.method || 'GET';
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -91,12 +121,31 @@ export async function apiRequest<T = unknown>(
     headers['Authorization'] = `Bearer ${authToken}`;
   }
 
+  if (embeddedMode && !apiBaseUrl) {
+    return runEmbedded<T>(path, method, headers, options.body);
+  }
+
   const endpoint = `${apiBaseUrl}/api/v1${path}`;
-  const res = await fetch(endpoint, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let res: Response | null = null;
+  try {
+    res = await fetch(endpoint, {
+      method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch (err) {
+    if (!apiBaseUrl) {
+      embeddedMode = true;
+      return runEmbedded<T>(path, method, headers, options.body);
+    }
+    throw err;
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!apiBaseUrl && !contentType.includes('application/json')) {
+    embeddedMode = true;
+    return runEmbedded<T>(path, method, headers, options.body);
+  }
 
   if (res.status === 401 && path !== '/auth/login' && path !== '/auth/bootstrap-admin') {
     authToken = null;

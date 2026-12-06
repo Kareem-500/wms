@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { apiRequest, setAuthToken, setOnUnauthorized } from './services/api';
+import { apiRequest, isEmbeddedMode, setAuthToken, setOnUnauthorized } from './services/api';
 import { AuthUser, Language, NavModule } from './types';
 import { LoginView } from './components/auth/LoginView';
 import { Topbar } from './components/layout/Topbar';
@@ -34,7 +34,12 @@ import { SettingsView } from './components/admin/SettingsView';
 export default function App() {
   const [lang, setLang] = useState<Language>('en');
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [authStatus, setAuthStatus] = useState<{ requiresAdminSetup: boolean; adminEmail: string; backendOffline?: boolean } | null>(null);
+  const [authStatus, setAuthStatus] = useState<{
+    requiresAdminSetup: boolean;
+    adminEmail: string;
+    backendOffline?: boolean;
+    embeddedMode?: boolean;
+  } | null>(null);
   const [activeModule, setActiveModule] = useState<NavModule>('invoices_all');
   const [activeWarehouseId, setActiveWarehouseId] = useState('');
   const [warehouses, setWarehouses] = useState<Array<{ id: string; code: string; name: string; name_ar: string }>>([]);
@@ -54,9 +59,10 @@ export default function App() {
         requiresAdminSetup: Boolean(st.requiresAdminSetup),
         adminEmail: st.adminEmail || 'admin@apt-corp.com',
         backendOffline: false,
+        embeddedMode: isEmbeddedMode(),
       });
     } catch {
-      setAuthStatus({ requiresAdminSetup: false, adminEmail: 'admin@apt-corp.com', backendOffline: true });
+      setAuthStatus({ requiresAdminSetup: false, adminEmail: 'admin@apt-corp.com', backendOffline: true, embeddedMode: false });
     }
   };
 
@@ -106,6 +112,7 @@ export default function App() {
         requiresAdminSetup={authStatus.requiresAdminSetup}
         adminEmail={authStatus.adminEmail}
         backendOffline={Boolean(authStatus.backendOffline)}
+        embeddedMode={Boolean(authStatus.embeddedMode)}
         onRetryConnection={checkStatus}
         lang={lang}
         onToggleLang={() => setLang((l) => (l === 'en' ? 'ar' : 'en'))}
