@@ -6,6 +6,57 @@
 let authToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
 
+function normalizeBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '').replace(/\/api(\/v1)?$/i, '');
+}
+
+function resolveInitialApiBase(): string {
+  if (typeof window !== 'undefined') {
+    const paramUrl = new URLSearchParams(window.location.search).get('api');
+    if (paramUrl && /^https?:\/\//i.test(paramUrl.trim())) {
+      const cleaned = normalizeBaseUrl(paramUrl);
+      try {
+        window.sessionStorage.setItem('apt_api_base_url', cleaned);
+      } catch {
+        // ignore storage restrictions
+      }
+      return cleaned;
+    }
+    try {
+      const stored = window.sessionStorage.getItem('apt_api_base_url');
+      if (stored && /^https?:\/\//i.test(stored.trim())) {
+        return normalizeBaseUrl(stored);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const envBase = (import.meta.env?.VITE_API_BASE_URL as string | undefined) || '';
+  return envBase ? normalizeBaseUrl(envBase) : '';
+}
+
+let apiBaseUrl: string = resolveInitialApiBase();
+
+export function getApiBaseUrl(): string {
+  return apiBaseUrl;
+}
+
+export function setApiBaseUrl(url: string): void {
+  const cleaned = url.trim() ? normalizeBaseUrl(url) : '';
+  apiBaseUrl = cleaned;
+  if (typeof window !== 'undefined') {
+    try {
+      if (cleaned) {
+        window.sessionStorage.setItem('apt_api_base_url', cleaned);
+      } else {
+        window.sessionStorage.removeItem('apt_api_base_url');
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function setAuthToken(token: string | null): void {
   authToken = token;
 }
@@ -40,7 +91,8 @@ export async function apiRequest<T = unknown>(
     headers['Authorization'] = `Bearer ${authToken}`;
   }
 
-  const res = await fetch(`/api/v1${path}`, {
+  const endpoint = `${apiBaseUrl}/api/v1${path}`;
+  const res = await fetch(endpoint, {
     method: options.method || 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

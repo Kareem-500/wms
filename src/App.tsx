@@ -49,8 +49,12 @@ export default function App() {
 
   const checkStatus = async () => {
     try {
-      const st = await apiRequest<{ requiresAdminSetup: boolean; adminEmail: string }>('/auth/status');
-      setAuthStatus({ ...st, backendOffline: false });
+      const st = await apiRequest<{ requiresAdminSetup: boolean; adminEmail?: string }>('/auth/status');
+      setAuthStatus({
+        requiresAdminSetup: Boolean(st.requiresAdminSetup),
+        adminEmail: st.adminEmail || 'admin@apt-corp.com',
+        backendOffline: false,
+      });
     } catch {
       setAuthStatus({ requiresAdminSetup: false, adminEmail: 'admin@apt-corp.com', backendOffline: true });
     }
@@ -102,6 +106,7 @@ export default function App() {
         requiresAdminSetup={authStatus.requiresAdminSetup}
         adminEmail={authStatus.adminEmail}
         backendOffline={Boolean(authStatus.backendOffline)}
+        onRetryConnection={checkStatus}
         lang={lang}
         onToggleLang={() => setLang((l) => (l === 'en' ? 'ar' : 'en'))}
         onAuthenticated={(u) => {

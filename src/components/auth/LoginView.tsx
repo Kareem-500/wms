@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Globe, Lock, ShieldCheck } from 'lucide-react';
-import { apiRequest, setAuthToken } from '../../services/api';
+import { Globe, Lock, Server, ShieldCheck } from 'lucide-react';
+import { apiRequest, getApiBaseUrl, setApiBaseUrl, setAuthToken } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
 
@@ -8,6 +8,7 @@ interface LoginViewProps {
   requiresAdminSetup: boolean;
   adminEmail: string;
   backendOffline?: boolean;
+  onRetryConnection?: () => Promise<void> | void;
   lang: Language;
   onToggleLang: () => void;
   onAuthenticated: (user: AuthUser) => void;
@@ -17,6 +18,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   requiresAdminSetup,
   adminEmail,
   backendOffline = false,
+  onRetryConnection,
   lang,
   onToggleLang,
   onAuthenticated,
@@ -25,8 +27,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [email, setEmail] = useState(requiresAdminSetup ? adminEmail : '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl() || 'http://localhost:3000');
+  const [connectingServer, setConnectingServer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const handleConnectServer = async () => {
+    setError('');
+    setConnectingServer(true);
+    try {
+      setApiBaseUrl(serverUrl);
+      if (onRetryConnection) {
+        await onRetryConnection();
+      }
+    } finally {
+      setConnectingServer(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,10 +133,37 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
 
           {backendOffline && (
-            <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-800">
-              {lang === 'ar'
-                ? 'الخادم الخلفي (Express + SQLite) غير متصل في هذه الاستضافة الساكنة. لتشغيل النظام بالكامل محلياً قم بتشغيل: npm install && npm start'
-                : 'Backend API server (Express + SQLite) is unreachable on static hosting. Run `npm install && npm start` on a Node.js host to enable live login & database operations.'}
+            <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-2">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <Server className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {lang === 'ar'
+                    ? 'ربط واجهة GitHub Pages بخادم الـ API (Express + SQLite)'
+                    : 'Connect Static Frontend to Node.js API Server'}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-amber-800">
+                {lang === 'ar'
+                  ? 'استضافة GitHub Pages تعرض الواجهة فقط. قم بتشغيل الخادم (npm start) ثم أدخل عنوان الخادم أدناه أو حدده في متغير VITE_API_BASE_URL:'
+                  : 'Static hosting serves the UI only. Start the Express + SQLite server (`npm start`) and enter its URL below (or set `VITE_API_BASE_URL` in GitHub repo variables):'}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder="https://your-server.example.com"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border border-amber-300 rounded-md bg-white text-[#0F172A] focus:outline-none focus:border-[#0F172A]"
+                />
+                <button
+                  type="button"
+                  disabled={connectingServer}
+                  onClick={handleConnectServer}
+                  className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#0F172A] text-white hover:bg-[#1E293B] disabled:opacity-50 shrink-0"
+                >
+                  {connectingServer ? '...' : lang === 'ar' ? 'اتصال' : 'Connect'}
+                </button>
+              </div>
             </div>
           )}
 
