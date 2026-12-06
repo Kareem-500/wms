@@ -72,10 +72,10 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({ user, lang, onPrintRma
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 w-full">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navReturns}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navReturns}</h1>
           <p className="text-xs text-[#64748B]">
             {lang === 'ar'
               ? 'إدارة المرتجعات والحجر المخزني (LOC-C05) والفحص قبل إعادة التخزين أو الإعدام'
@@ -83,36 +83,37 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({ user, lang, onPrintRma
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{t.refresh}</span>
+          </button>
           {user.permissions.includes('returns.execute') && (
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'تسجيل مرتجع جديد' : 'Create RMA'}</span>
             </button>
           )}
-          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{t.refresh}</span>
-          </button>
         </div>
       </div>
 
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-        <table className="w-full text-xs">
-          <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-            <tr>
-              <th className="px-4 py-2.5 text-start font-semibold">RMA #</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">Reason</th>
-              <th className="px-4 py-2.5 text-start font-semibold">Disposition</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
-            </tr>
-          </thead>
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="overflow-x-auto w-full">
+          <table className="w-full text-xs">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
+              <tr>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">RMA #</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.orderNo}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.customer}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Reason</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Disposition</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
+              </tr>
+            </thead>
           <tbody className="divide-y divide-[#E5E7EB]">
             {returns.map((r) => (
               <tr key={String(r.id)} className="hover:bg-[#F7F8FA]">
@@ -150,6 +151,7 @@ export const ReturnsView: React.FC<ReturnsViewProps> = ({ user, lang, onPrintRma
             ))}
           </tbody>
         </table>
+        </div>
       </div>
 
       {createOpen && (

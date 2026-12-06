@@ -112,27 +112,27 @@ export const OperationsControlView: React.FC<OperationsControlViewProps> = ({
   const allocationQueue = orders.filter((o) => o.status === 'Approved');
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 w-full">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navOperations}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navOperations}</h1>
           <p className="text-xs text-[#64748B]">
             {lang === 'ar'
               ? 'مراجعة قيود العملاء والمستندات، الاعتماد أو التعليق، ثم تخصيص المخزون متعدد المستودعات (أنشاص 1–4)'
               : 'Verify customer credit/compliance holds, validate documents, approve orders, and execute bin-level allocations'}
           </p>
         </div>
-        <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
+        <button type="button" onClick={load} className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>{t.refresh}</span>
         </button>
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">{error}</div>}
-      {msg && <div className="p-3 rounded border border-green-200 bg-green-50 text-xs text-[#16A34A] font-medium">{msg}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">{error}</div>}
+      {msg && <div className="p-3 rounded-lg border border-green-200 bg-green-50 text-xs text-[#16A34A] font-medium">{msg}</div>}
 
       {shortageInfo && (
-        <div className="bg-[#FFFFFF] border border-amber-300 rounded-lg p-4 space-y-2 text-xs">
+        <div className="bg-[#FFFFFF] border border-amber-300 rounded-xl p-4 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="font-semibold text-[#D97706]">
               {lang === 'ar'
@@ -143,18 +143,18 @@ export const OperationsControlView: React.FC<OperationsControlViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('transfers')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2563EB] text-white font-medium"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F172A] text-white font-medium"
               >
                 <ArrowRightLeft className="w-3.5 h-3.5" />
                 <span>{lang === 'ar' ? 'إنشاء تحويل مخزني' : 'Create Stock Transfer'}</span>
               </button>
             )}
           </div>
-          <div className="divide-y divide-[#E5E7EB] border border-[#E5E7EB] rounded">
+          <div className="divide-y divide-[#E5E7EB] border border-[#E5E7EB] rounded-lg">
             {shortageInfo.shortages.map((s) => (
               <div key={`${s.itemCode}-${s.requestedWarehouseId}`} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <span className="font-mono font-bold text-[#172033]">{s.itemCode}</span>
+                  <span className="font-mono font-bold text-[#0F172A]">{s.itemCode}</span>
                   <span className="text-[#DC2626] ms-2">Short {s.shortageQty} units in {s.requestedWarehouseId}</span>
                 </div>
                 <div className="text-[#16A34A] font-medium">
@@ -169,9 +169,9 @@ export const OperationsControlView: React.FC<OperationsControlViewProps> = ({
       )}
 
       {/* Review Queue */}
-      <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#E5E7EB]">
-          <h2 className="text-sm font-semibold text-[#172033]">
+      <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#F8FAFC]">
+          <h2 className="text-sm font-semibold text-[#0F172A]">
             {lang === 'ar' ? '1. قائمة المراجعة والاعتماد' : '1. Operations Review Queue'} ({reviewQueue.length})
           </h2>
         </div>
@@ -262,15 +262,15 @@ export const OperationsControlView: React.FC<OperationsControlViewProps> = ({
       </section>
 
       {/* Allocation Queue */}
-      <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
         <div className="px-4 py-3 border-b border-[#E5E7EB]">
-          <h2 className="text-sm font-semibold text-[#172033]">
+          <h2 className="text-sm font-semibold text-[#0F172A]">
             {lang === 'ar' ? '2. قائمة التخصيص وحجز المواقع بالمستودعات' : '2. Approved Orders Ready for Bin Allocation'} ({allocationQueue.length})
           </h2>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
               <tr>
                 <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
                 <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
@@ -286,8 +286,8 @@ export const OperationsControlView: React.FC<OperationsControlViewProps> = ({
                 </tr>
               ) : (
                 allocationQueue.map((o) => (
-                  <tr key={String(o.id)} className="hover:bg-[#F7F8FA]">
-                    <td className="px-4 py-2.5 font-mono font-semibold text-[#172033]">{String(o.order_number)}</td>
+                  <tr key={String(o.id)} className="hover:bg-[#F8FAFC]">
+                    <td className="px-4 py-2.5 font-mono font-semibold text-[#0F172A]">{String(o.order_number)}</td>
                     <td className="px-4 py-2.5">{lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}</td>
                     <td className="px-4 py-2.5 tabular-nums">{Array.isArray(o.lines) ? o.lines.length : 0}</td>
                     <td className="px-4 py-2.5">{String(o.warehouse_id)}</td>
@@ -296,7 +296,7 @@ export const OperationsControlView: React.FC<OperationsControlViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleAllocate(o)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B]"
                         >
                           <Layers className="w-3.5 h-3.5" />
                           <span>{lang === 'ar' ? 'تخصيص المخزون الآن' : 'Allocate Bin Stock'}</span>

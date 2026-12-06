@@ -217,11 +217,11 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="w-full space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navSales}</h1>
-          <p className="text-xs text-[#64748B]">
+          <h1 className="text-xl font-bold text-[#0F172A] tracking-tight">{t.navSales}</h1>
+          <p className="text-xs text-[#64748B] mt-0.5">
             {lang === 'ar'
               ? 'إدارة أوامر البيع مع التحقق من التزامن التفاؤلي وحفظ الفلاتر'
               : 'Paginated sales orders with optimistic version concurrency locking & multi-warehouse lines'}
@@ -232,7 +232,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
             <button
               type="button"
               onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 px-3.5 h-9 text-xs font-medium rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B] shadow-xs"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'أمر بيع جديد' : 'Create Sales Order'}</span>
@@ -241,7 +241,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
           <button
             type="button"
             onClick={loadOrders}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F7F8FA]"
+            className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-medium rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F8FAFC]"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>{t.refresh}</span>
@@ -254,17 +254,17 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       )}
 
       {/* Search & Filters */}
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-64">
-            <Search className="w-3.5 h-3.5 text-[#64748B] absolute start-2.5 top-2" />
+            <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute start-2.5 top-2.5" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && loadOrders()}
               placeholder={lang === 'ar' ? 'رقم الطلب أو اسم العميل...' : 'Order # or customer name...'}
-              className="w-full ps-8 pe-3 py-1.5 text-xs border border-[#E5E7EB] rounded"
+              className="w-full h-9 ps-8 pe-3 text-xs bg-[#F4F6F9] border border-transparent rounded-lg focus:bg-[#FFFFFF] focus:border-[#CBD5E1] focus:outline-none"
             />
           </div>
           <select
@@ -273,7 +273,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               setStatus(e.target.value);
               setPage(1);
             }}
-            className="px-2.5 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+            className="h-9 px-3 text-xs border border-[#E5E7EB] rounded-lg bg-[#FFFFFF]"
           >
             <option value="All">{lang === 'ar' ? 'كل الحالات' : 'All Statuses'}</option>
             {['Draft', 'Pending Review', 'Approved', 'On Hold', 'Allocated', 'Picking Pending', 'Picking In Progress', 'Partially Picked', 'Picked', 'Packing In Progress', 'Packed', 'Ready to Ship', 'Shipped', 'Delivered', 'Returned', 'Cancelled', 'Closed'].map((s) => (
@@ -288,7 +288,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               setPage(1);
               loadOrders();
             }}
-            className="px-3 py-1.5 text-xs font-medium rounded border border-[#E5E7EB] bg-[#F7F8FA] hover:bg-[#E5E7EB]/60"
+            className="h-9 px-3.5 text-xs font-medium rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F8FAFC]"
           >
             {t.filter}
           </button>
@@ -300,7 +300,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
             value={filterName}
             onChange={(e) => setFilterName(e.target.value)}
             placeholder={lang === 'ar' ? 'حفظ الفلتر باسم...' : 'Save filter as...'}
-            className="px-2.5 py-1.5 text-xs border border-[#E5E7EB] rounded w-36"
+            className="h-9 px-2.5 text-xs border border-[#E5E7EB] rounded-lg w-36"
           />
           <button
             type="button"
@@ -313,7 +313,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               setFilterName('');
               loadRefs();
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF] hover:bg-[#F7F8FA]"
+            className="inline-flex items-center gap-1 h-9 px-3 text-xs border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]"
           >
             <Bookmark className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>{t.saveFilter}</span>
@@ -328,7 +328,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                 setSearch(parsed.search || '');
                 setPage(1);
               }}
-              className="px-2 py-1 text-xs border border-[#E5E7EB] rounded bg-[#F7F8FA] hover:text-[#2563EB]"
+              className="px-2.5 py-1.5 text-xs border border-[#E5E7EB] rounded-lg bg-[#F4F6F9] hover:text-[#2563EB]"
             >
               {f.name}
             </button>
@@ -337,28 +337,28 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       </div>
 
       {/* Table */}
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="overflow-x-auto w-full">
           <table className="w-full text-xs text-start">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
               <tr>
-                <th className="px-4 py-2.5 text-start font-semibold cursor-pointer" onClick={() => toggleSort('order_number')}>
+                <th className="px-4 py-3 text-start font-semibold text-[11px] cursor-pointer" onClick={() => toggleSort('order_number')}>
                   {t.orderNo}
                 </th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
-                <th className="px-4 py-2.5 text-start font-semibold cursor-pointer" onClick={() => toggleSort('order_date')}>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.customer}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px] cursor-pointer" onClick={() => toggleSort('order_date')}>
                   {t.date}
                 </th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.warehouse}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'التسليم' : 'Delivery'}</th>
-                <th className="px-4 py-2.5 text-start font-semibold cursor-pointer" onClick={() => toggleSort('status')}>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.warehouse}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'التسليم' : 'Delivery'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px] cursor-pointer" onClick={() => toggleSort('status')}>
                   {t.status}
                 </th>
-                <th className="px-4 py-2.5 text-start font-semibold cursor-pointer" onClick={() => toggleSort('total_amount')}>
+                <th className="px-4 py-3 text-start font-semibold text-[11px] cursor-pointer" onClick={() => toggleSort('total_amount')}>
                   {t.total}
                 </th>
-                <th className="px-4 py-2.5 text-start font-semibold">v#</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">v#</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">

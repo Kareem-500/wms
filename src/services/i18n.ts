@@ -32,6 +32,12 @@ export const translations = {
     navReports: 'Reports & Analytics',
     navAdmin: 'Users & Permissions',
     navSettings: 'Settings, Calendar & Backup',
+    deptControl: 'Control Center',
+    deptSales: 'Sales & CRM',
+    deptWarehouses: 'Warehouses & Ops',
+    deptLogistics: 'Packing & Shipping',
+    deptAdmin: 'Finance & Admin',
+    filterBy: 'Filter by',
 
     // Topbar & Auth
     searchGlobal: 'Search orders, invoices, items, barcodes, customers...',
@@ -128,6 +134,12 @@ export const translations = {
     navReports: 'التقارير والتحليلات',
     navAdmin: 'المستخدمون والصلاحيات',
     navSettings: 'الإعدادات والتقويم والنسخ الاحتياطي',
+    deptControl: 'مركز التحكم',
+    deptSales: 'المبيعات والعملاء',
+    deptWarehouses: 'العمليات والمخازن',
+    deptLogistics: 'التعبئة والشحن',
+    deptAdmin: 'المالية والإدارة',
+    filterBy: 'تصفية حسب',
 
     // Topbar & Auth
     searchGlobal: 'ابحث برقم الطلب، الفاتورة، الصنف، الباركود، العميل...',

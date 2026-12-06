@@ -8,7 +8,6 @@ import { apiRequest, setAuthToken, setOnUnauthorized } from './services/api';
 import { AuthUser, Language, NavModule } from './types';
 import { LoginView } from './components/auth/LoginView';
 import { Topbar } from './components/layout/Topbar';
-import { Sidebar } from './components/layout/Sidebar';
 import { InvoicesAllHomeView } from './components/home/InvoicesAllHomeView';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { SalesOrdersView } from './components/sales/SalesOrdersView';
@@ -40,7 +39,6 @@ export default function App() {
   const [activeWarehouseId, setActiveWarehouseId] = useState('');
   const [warehouses, setWarehouses] = useState<Array<{ id: string; code: string; name: string; name_ar: string }>>([]);
   const [globalSearch, setGlobalSearch] = useState('');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [inspectedOrderId, setInspectedOrderId] = useState<string | null>(null);
   const [contextualPrintTarget, setContextualPrintTarget] = useState<ContextualPrintTarget | null>(null);
 
@@ -92,7 +90,7 @@ export default function App() {
 
   if (!authStatus) {
     return (
-      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center text-xs text-[#64748B]">
+      <div className="min-h-screen bg-[#F4F6F9] flex items-center justify-center text-xs text-[#64748B]">
         Initializing APT ERP + WMS...
       </div>
     );
@@ -114,31 +112,22 @@ export default function App() {
   }
 
   return (
-    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#F7F8FA] text-[#172033] flex">
-      <Sidebar
-        activeModule={activeModule}
-        onSelectModule={setActiveModule}
+    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col">
+      <Topbar
         user={user}
         lang={lang}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
+        onToggleLang={() => setLang((l) => (l === 'en' ? 'ar' : 'en'))}
+        activeModule={activeModule}
+        onSelectModule={setActiveModule}
+        activeWarehouseId={activeWarehouseId}
+        onWarehouseChange={setActiveWarehouseId}
+        warehouses={warehouses}
+        globalSearch={globalSearch}
+        onGlobalSearchChange={setGlobalSearch}
+        onLogout={handleLogout}
       />
 
-      <div className="flex-1 flex flex-col min-w-0">
-        <Topbar
-          user={user}
-          lang={lang}
-          onToggleLang={() => setLang((l) => (l === 'en' ? 'ar' : 'en'))}
-          activeWarehouseId={activeWarehouseId}
-          onWarehouseChange={setActiveWarehouseId}
-          warehouses={warehouses}
-          globalSearch={globalSearch}
-          onGlobalSearchChange={setGlobalSearch}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onLogout={handleLogout}
-        />
-
-        <main className="flex-1 p-4 lg:p-6 overflow-x-hidden">
+      <main className="flex-1 w-full px-4 sm:px-6 py-5 min-w-0">
           {activeModule === 'invoices_all' && (
             <InvoicesAllHomeView
               user={user}
@@ -246,7 +235,6 @@ export default function App() {
           {activeModule === 'admin' && <AdminView lang={lang} />}
           {activeModule === 'settings' && <SettingsView lang={lang} />}
         </main>
-      </div>
 
       <OrderDetailModal
         orderId={inspectedOrderId}

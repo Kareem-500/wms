@@ -212,14 +212,14 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
   };
 
   return (
-    <div className="space-y-4">
+    <div className="w-full space-y-4">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">
+          <h1 className="text-xl font-bold text-[#0F172A] tracking-tight">
             {lang === 'ar' ? 'مساحات عمل مستودعات أنشاص 1–4' : 'Anshas 1–4 Independent Warehouse Workspaces'}
           </h1>
-          <p className="text-xs text-[#64748B]">
+          <p className="text-xs text-[#64748B] mt-0.5">
             {lang === 'ar'
               ? 'إدارة مستقلة لكل مخزن مع صلاحيات معزولة ولوحة مقارنة تنفيذية موحدة للمشرفين'
               : 'Isolated operational workspaces per warehouse with warehouse-scoped permissions and consolidated comparison metrics'}
@@ -228,7 +228,7 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
         <button
           type="button"
           onClick={refreshCurrent}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF] hover:bg-[#F7F8FA]"
+          className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>{t.refresh}</span>
@@ -236,12 +236,12 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
       </div>
 
       {/* Top Navigation Tabs: Consolidated Comparison + Anshas 1..4 */}
-      <div className="flex flex-wrap gap-2 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-2">
+      <div className="flex flex-wrap gap-2 bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-2 shadow-xs">
         <button
           type="button"
           onClick={() => setSelectedTab('COMPARISON')}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded ${
-            selectedTab === 'COMPARISON' ? 'bg-[#2563EB] text-white' : 'bg-[#F7F8FA] text-[#172033] hover:bg-[#E5E7EB]/60'
+          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+            selectedTab === 'COMPARISON' ? 'bg-[#0F172A] text-white' : 'bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]'
           }`}
         >
           <Building2 className="w-3.5 h-3.5" />
@@ -253,12 +253,12 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
             type="button"
             disabled={!w.canView}
             onClick={() => setSelectedTab(w.warehouseId)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
               selectedTab === w.warehouseId
-                ? 'bg-[#2563EB] text-white'
+                ? 'bg-[#0F172A] text-white'
                 : w.canView
-                ? 'bg-[#F7F8FA] text-[#172033] hover:bg-[#E5E7EB]/60'
-                : 'bg-[#F7F8FA] text-[#64748B] opacity-50 cursor-not-allowed'
+                ? 'bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]'
+                : 'bg-[#F8FAFC] text-[#64748B] opacity-50 cursor-not-allowed'
             }`}
           >
             {!w.canView && <Lock className="w-3 h-3" />}
@@ -268,8 +268,8 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
         ))}
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">{error}</div>}
-      {msg && <div className="p-3 rounded border border-green-200 bg-green-50 text-xs text-[#16A34A] font-medium">{msg}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">{error}</div>}
+      {msg && <div className="p-3 rounded-lg border border-green-200 bg-green-50 text-xs text-[#16A34A] font-medium">{msg}</div>}
 
       {selectedTab === 'COMPARISON' ? (
         <div className="space-y-4">
@@ -278,14 +278,14 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
             {comparison.map((w) => (
               <div
                 key={w.warehouseId}
-                className={`bg-[#FFFFFF] border rounded-lg p-4 space-y-3 ${
+                className={`bg-[#FFFFFF] border rounded-xl p-4 space-y-3 shadow-xs ${
                   w.canView ? 'border-[#E5E7EB]' : 'border-[#E5E7EB] opacity-65'
                 }`}
               >
                 <div className="flex items-start justify-between">
                   <div>
                     <div className="font-mono text-xs font-bold text-[#2563EB]">{w.code}</div>
-                    <h2 className="text-sm font-bold text-[#172033] mt-0.5">{lang === 'ar' ? w.nameAr : w.name}</h2>
+                    <h2 className="text-sm font-bold text-[#0F172A] mt-0.5">{lang === 'ar' ? w.nameAr : w.name}</h2>
                     <div className="text-[11px] text-[#64748B]">{w.managerName}</div>
                   </div>
                   {w.canView ? (
@@ -361,15 +361,15 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
           </div>
 
           {/* Comparison Matrix Table */}
-          <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+          <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
             <div className="px-4 py-3 border-b border-[#E5E7EB]">
-              <h2 className="text-sm font-semibold text-[#172033]">
+              <h2 className="text-sm font-semibold text-[#0F172A]">
                 {lang === 'ar' ? 'جدول مقارنة الأداء عبر مستودعات أنشاص 1–4' : 'Anshas 1–4 Warehouse Operational Comparison Matrix'}
               </h2>
             </div>
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto w-full">
               <table className="w-full text-xs">
-                <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+                <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
                   <tr>
                     <th className="px-4 py-2.5 text-start font-semibold">Warehouse</th>
                     <th className="px-4 py-2.5 text-start font-semibold">Assigned Orders</th>
@@ -421,22 +421,22 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
         workspaceData && (
           <div className="space-y-4">
             {/* Warehouse Workspace Banner + Scoped Permissions */}
-            <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xs font-bold text-[#2563EB]">{String(workspaceData.warehouse.code)}</span>
-                  <h2 className="text-base font-bold text-[#172033]">
+                  <h2 className="text-base font-bold text-[#0F172A]">
                     {lang === 'ar' ? String(workspaceData.warehouse.name_ar) : String(workspaceData.warehouse.name)}
                   </h2>
                 </div>
                 <div className="text-xs text-[#64748B] mt-0.5">
                   {String(workspaceData.warehouse.address)} · {lang === 'ar' ? 'المدير:' : 'Manager:'}{' '}
                   {String(workspaceData.warehouse.manager_name)} · {lang === 'ar' ? 'المشغل الحالي:' : 'Operator:'}{' '}
-                  <strong className="text-[#172033]">{user.name}</strong>
+                  <strong className="text-[#0F172A]">{user.name}</strong>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded bg-[#F7F8FA]">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded-lg bg-[#F8FAFC]">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#2563EB]" />
                   <span>
                     Pick: <strong>{workspaceData.permissions.canPick ? 'Yes' : 'View-Only'}</strong> · Pack:{' '}
@@ -448,7 +448,7 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
             </div>
 
             {/* Sub-Tabs inside Warehouse Workspace */}
-            <div className="flex flex-wrap gap-2 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-2">
+            <div className="flex flex-wrap gap-2 bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-2 shadow-xs">
               {[
                 { id: 'picking', label: `${lang === 'ar' ? 'طابور التجهيز' : 'Picking Queue'} (${workspaceData.pickingQueue.length})` },
                 { id: 'orders', label: `${lang === 'ar' ? 'الطلبات المعينة' : 'Assigned Orders'} (${workspaceData.assignedOrders.length})` },
@@ -461,8 +461,8 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
                   key={tb.id}
                   type="button"
                   onClick={() => setSubTab(tb.id as typeof subTab)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded ${
-                    subTab === tb.id ? 'bg-[#172033] text-white' : 'bg-[#F7F8FA] text-[#172033] hover:bg-[#E5E7EB]/60'
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+                    subTab === tb.id ? 'bg-[#0F172A] text-white' : 'bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]'
                   }`}
                 >
                   {tb.label}
@@ -472,10 +472,10 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
 
             {/* SUB-TAB 1: Picking Queue */}
             {subTab === 'picking' && (
-              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-                <div className="overflow-x-auto">
+              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+                <div className="overflow-x-auto w-full">
                   <table className="w-full text-xs">
-                    <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+                    <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
                       <tr>
                         <th className="px-4 py-2.5 text-start font-semibold">Pick #</th>
                         <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
@@ -570,212 +570,224 @@ export const WarehouseWorkspacesView: React.FC<WarehouseWorkspacesViewProps> = (
 
             {/* SUB-TAB 2: Assigned Orders */}
             {subTab === 'orders' && (
-              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-                <table className="w-full text-xs">
-                  <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-                    <tr>
-                      <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">WH Ordered / Picked</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Picking</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Order Status</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Inspect</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5E7EB]">
-                    {workspaceData.assignedOrders.map((o) => (
-                      <tr key={String(o.id)} className="hover:bg-[#F7F8FA]">
-                        <td className="px-4 py-2.5 font-mono font-semibold text-[#2563EB]">{String(o.order_number)}</td>
-                        <td className="px-4 py-2.5">{lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}</td>
-                        <td className="px-4 py-2.5 tabular-nums font-medium">{String(o.wh_picked_qty)} / {String(o.wh_ordered_qty)}</td>
-                        <td className="px-4 py-2.5"><StatusIndicator status={String(o.picking_status || 'Pending')} /></td>
-                        <td className="px-4 py-2.5"><StatusIndicator status={String(o.status)} /></td>
-                        <td className="px-4 py-2.5">
-                          <button type="button" onClick={() => onInspectOrder(String(o.id))} className="p-1 border border-[#E5E7EB] rounded hover:bg-[#F7F8FA]">
-                            <Eye className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
+              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+                <div className="overflow-x-auto w-full">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
+                      <tr>
+                        <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">WH Ordered / Picked</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Picking</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Order Status</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Inspect</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E7EB]">
+                      {workspaceData.assignedOrders.map((o) => (
+                        <tr key={String(o.id)} className="hover:bg-[#F8FAFC]">
+                          <td className="px-4 py-2.5 font-mono font-semibold text-[#2563EB]">{String(o.order_number)}</td>
+                          <td className="px-4 py-2.5">{lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}</td>
+                          <td className="px-4 py-2.5 tabular-nums font-medium">{String(o.wh_picked_qty)} / {String(o.wh_ordered_qty)}</td>
+                          <td className="px-4 py-2.5"><StatusIndicator status={String(o.picking_status || 'Pending')} /></td>
+                          <td className="px-4 py-2.5"><StatusIndicator status={String(o.status)} /></td>
+                          <td className="px-4 py-2.5">
+                            <button type="button" onClick={() => onInspectOrder(String(o.id))} className="p-1.5 border border-[#E5E7EB] rounded-lg hover:bg-[#F8FAFC]">
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
             {/* SUB-TAB 3: Picker Activity */}
             {subTab === 'pickers' && (
-              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-                <table className="w-full text-xs">
-                  <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-                    <tr>
-                      <th className="px-4 py-2.5 text-start font-semibold">Authenticated Operator</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Pick Events</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Units Picked</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Units Reversed</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Last Activity</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5E7EB]">
-                    {workspaceData.pickerActivity.length === 0 ? (
-                      <tr><td colSpan={5} className="px-4 py-6 text-center text-[#64748B]">{t.noRecords}</td></tr>
-                    ) : (
-                      workspaceData.pickerActivity.map((pa) => (
-                        <tr key={String(pa.user_id)}>
-                          <td className="px-4 py-2.5 font-semibold text-[#172033]">{String(pa.user_name)}</td>
-                          <td className="px-4 py-2.5 tabular-nums">{String(pa.tx_count)}</td>
-                          <td className="px-4 py-2.5 tabular-nums font-bold text-[#16A34A]">{String(pa.units_picked)}</td>
-                          <td className="px-4 py-2.5 tabular-nums text-[#DC2626]">{String(pa.units_reversed)}</td>
-                          <td className="px-4 py-2.5 tabular-nums text-[#64748B]">{String(pa.last_activity_at)}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+                <div className="overflow-x-auto w-full">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
+                      <tr>
+                        <th className="px-4 py-2.5 text-start font-semibold">Authenticated Operator</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Pick Events</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Units Picked</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Units Reversed</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Last Activity</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E7EB]">
+                      {workspaceData.pickerActivity.length === 0 ? (
+                        <tr><td colSpan={5} className="px-4 py-6 text-center text-[#64748B]">{t.noRecords}</td></tr>
+                      ) : (
+                        workspaceData.pickerActivity.map((pa) => (
+                          <tr key={String(pa.user_id)} className="hover:bg-[#F8FAFC]">
+                            <td className="px-4 py-2.5 font-semibold text-[#0F172A]">{String(pa.user_name)}</td>
+                            <td className="px-4 py-2.5 tabular-nums">{String(pa.tx_count)}</td>
+                            <td className="px-4 py-2.5 tabular-nums font-bold text-[#16A34A]">{String(pa.units_picked)}</td>
+                            <td className="px-4 py-2.5 tabular-nums text-[#DC2626]">{String(pa.units_reversed)}</td>
+                            <td className="px-4 py-2.5 tabular-nums text-[#64748B]">{String(pa.last_activity_at)}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
             {/* SUB-TAB 4: Stock Availability & Cross-WH Lookup */}
             {subTab === 'stock' && (
               <div className="space-y-4">
-                <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+                <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
                   <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-[#172033]">
+                    <h3 className="text-sm font-semibold text-[#0F172A]">
                       {lang === 'ar' ? 'رصيد المخزن الحالي' : 'Local Bin Stock Availability'}
                     </h3>
                     <button
                       type="button"
                       onClick={() => onNavigate('transfers')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#E5E7EB] rounded hover:bg-[#F7F8FA] text-[#2563EB]"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#E5E7EB] rounded-lg hover:bg-[#F8FAFC] text-[#2563EB]"
                     >
                       <ArrowRightLeft className="w-3.5 h-3.5" />
                       <span>{lang === 'ar' ? 'طلب تحويل مخزني رسمي' : 'Open Transfers'}</span>
                     </button>
                   </div>
-                  <table className="w-full text-xs">
-                    <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-                      <tr>
-                        <th className="px-4 py-2 text-start font-semibold">Item Code</th>
-                        <th className="px-4 py-2 text-start font-semibold">Item Name</th>
-                        <th className="px-4 py-2 text-start font-semibold">Bin</th>
-                        <th className="px-4 py-2 text-start font-semibold">Physical</th>
-                        <th className="px-4 py-2 text-start font-semibold">Reserved</th>
-                        <th className="px-4 py-2 text-start font-semibold">Available</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E5E7EB]">
-                      {workspaceData.stockAvailability.map((st) => (
-                        <tr key={String(st.id)}>
-                          <td className="px-4 py-2 font-mono font-semibold">{String(st.item_code)}</td>
-                          <td className="px-4 py-2">{lang === 'ar' ? String(st.name_ar) : String(st.search_name)}</td>
-                          <td className="px-4 py-2 font-mono text-[#64748B]">{String(st.location_code)}</td>
-                          <td className="px-4 py-2 tabular-nums">{String(st.physical_qty)}</td>
-                          <td className="px-4 py-2 tabular-nums text-[#D97706]">{String(st.reserved_qty)}</td>
-                          <td className="px-4 py-2 tabular-nums font-bold text-[#16A34A]">{String(st.available_qty)}</td>
+                  <div className="overflow-x-auto w-full">
+                    <table className="w-full text-xs">
+                      <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
+                        <tr>
+                          <th className="px-4 py-2.5 text-start font-semibold">Item Code</th>
+                          <th className="px-4 py-2.5 text-start font-semibold">Item Name</th>
+                          <th className="px-4 py-2.5 text-start font-semibold">Bin</th>
+                          <th className="px-4 py-2.5 text-start font-semibold">Physical</th>
+                          <th className="px-4 py-2.5 text-start font-semibold">Reserved</th>
+                          <th className="px-4 py-2.5 text-start font-semibold">Available</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-[#E5E7EB]">
+                        {workspaceData.stockAvailability.map((st) => (
+                          <tr key={String(st.id)} className="hover:bg-[#F8FAFC]">
+                            <td className="px-4 py-2 font-mono font-semibold text-[#0F172A]">{String(st.item_code)}</td>
+                            <td className="px-4 py-2">{lang === 'ar' ? String(st.name_ar) : String(st.search_name)}</td>
+                            <td className="px-4 py-2 font-mono text-[#64748B]">{String(st.location_code)}</td>
+                            <td className="px-4 py-2 tabular-nums">{String(st.physical_qty)}</td>
+                            <td className="px-4 py-2 tabular-nums text-[#D97706]">{String(st.reserved_qty)}</td>
+                            <td className="px-4 py-2 tabular-nums font-bold text-[#16A34A]">{String(st.available_qty)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
 
-                <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+                <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
                   <div className="px-4 py-3 border-b border-[#E5E7EB]">
-                    <h3 className="text-sm font-semibold text-[#172033]">
+                    <h3 className="text-sm font-semibold text-[#0F172A]">
                       {lang === 'ar' ? 'استعلام التوافر في مستودعات أنشاص الأخرى (بدون سحب تلقائي)' : 'Cross-Warehouse Availability Lookup (Read-Only · Transfer Required)'}
                     </h3>
                   </div>
-                  <table className="w-full text-xs">
-                    <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-                      <tr>
-                        <th className="px-4 py-2 text-start font-semibold">Item Code</th>
-                        <th className="px-4 py-2 text-start font-semibold">Item Name</th>
-                        <th className="px-4 py-2 text-start font-semibold">Warehouse</th>
-                        <th className="px-4 py-2 text-start font-semibold">Available Qty</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E5E7EB]">
-                      {workspaceData.crossWarehouseLookup.map((cw, idx) => (
-                        <tr key={`${cw.item_code}-${cw.warehouse_id}-${idx}`}>
-                          <td className="px-4 py-2 font-mono font-semibold">{String(cw.item_code)}</td>
-                          <td className="px-4 py-2">{String(cw.search_name)}</td>
-                          <td className="px-4 py-2 font-medium">{String(cw.warehouse_name)} ({String(cw.warehouse_id)})</td>
-                          <td className="px-4 py-2 tabular-nums font-bold text-[#16A34A]">{String(cw.available_qty)}</td>
+                  <div className="overflow-x-auto w-full">
+                    <table className="w-full text-xs">
+                      <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
+                        <tr>
+                          <th className="px-4 py-2.5 text-start font-semibold">Item Code</th>
+                          <th className="px-4 py-2.5 text-start font-semibold">Item Name</th>
+                          <th className="px-4 py-2.5 text-start font-semibold">Warehouse</th>
+                          <th className="px-4 py-2.5 text-start font-semibold">Available Qty</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-[#E5E7EB]">
+                        {workspaceData.crossWarehouseLookup.map((cw, idx) => (
+                          <tr key={`${cw.item_code}-${cw.warehouse_id}-${idx}`} className="hover:bg-[#F8FAFC]">
+                            <td className="px-4 py-2 font-mono font-semibold text-[#0F172A]">{String(cw.item_code)}</td>
+                            <td className="px-4 py-2">{String(cw.search_name)}</td>
+                            <td className="px-4 py-2 font-medium">{String(cw.warehouse_name)} ({String(cw.warehouse_id)})</td>
+                            <td className="px-4 py-2 tabular-nums font-bold text-[#16A34A]">{String(cw.available_qty)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             )}
 
             {/* SUB-TAB 5: Picking History */}
             {subTab === 'history' && (
-              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-                <table className="w-full text-xs">
-                  <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-                    <tr>
-                      <th className="px-4 py-2 text-start font-semibold">Tx #</th>
-                      <th className="px-4 py-2 text-start font-semibold">Pick / Order</th>
-                      <th className="px-4 py-2 text-start font-semibold">Item</th>
-                      <th className="px-4 py-2 text-start font-semibold">Delta</th>
-                      <th className="px-4 py-2 text-start font-semibold">Cumulative</th>
-                      <th className="px-4 py-2 text-start font-semibold">Operator</th>
-                      <th className="px-4 py-2 text-start font-semibold">Timestamp</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5E7EB]">
-                    {workspaceData.pickingHistory.map((h) => (
-                      <tr key={String(h.id)}>
-                        <td className="px-4 py-2 font-mono">{String(h.tx_number)}</td>
-                        <td className="px-4 py-2 font-mono text-[#2563EB]">{String(h.picking_number)} · {String(h.order_number)}</td>
-                        <td className="px-4 py-2 font-mono">{String(h.item_code)}</td>
-                        <td className={`px-4 py-2 tabular-nums font-bold ${Number(h.qty_delta) < 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
-                          {Number(h.qty_delta) > 0 ? `+${h.qty_delta}` : h.qty_delta}
-                        </td>
-                        <td className="px-4 py-2 tabular-nums">{String(h.prev_picked_qty)} → {String(h.new_picked_qty)} (Rem: {String(h.remaining_after_qty)})</td>
-                        <td className="px-4 py-2">{String(h.user_name)}</td>
-                        <td className="px-4 py-2 tabular-nums text-[#64748B]">{String(h.created_at)}</td>
+              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+                <div className="overflow-x-auto w-full">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
+                      <tr>
+                        <th className="px-4 py-2.5 text-start font-semibold">Tx #</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Pick / Order</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Item</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Delta</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Cumulative</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Operator</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Timestamp</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E7EB]">
+                      {workspaceData.pickingHistory.map((h) => (
+                        <tr key={String(h.id)} className="hover:bg-[#F8FAFC]">
+                          <td className="px-4 py-2 font-mono">{String(h.tx_number)}</td>
+                          <td className="px-4 py-2 font-mono text-[#2563EB]">{String(h.picking_number)} · {String(h.order_number)}</td>
+                          <td className="px-4 py-2 font-mono">{String(h.item_code)}</td>
+                          <td className={`px-4 py-2 tabular-nums font-bold ${Number(h.qty_delta) < 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
+                            {Number(h.qty_delta) > 0 ? `+${h.qty_delta}` : h.qty_delta}
+                          </td>
+                          <td className="px-4 py-2 tabular-nums">{String(h.prev_picked_qty)} → {String(h.new_picked_qty)} (Rem: {String(h.remaining_after_qty)})</td>
+                          <td className="px-4 py-2">{String(h.user_name)}</td>
+                          <td className="px-4 py-2 tabular-nums text-[#64748B]">{String(h.created_at)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
             {/* SUB-TAB 6: Packing Queue */}
             {subTab === 'packing' && (
-              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-                <table className="w-full text-xs">
-                  <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-                    <tr>
-                      <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Picking State</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Packing State</th>
-                      <th className="px-4 py-2.5 text-start font-semibold">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5E7EB]">
-                    {workspaceData.packingQueue.map((po) => (
-                      <tr key={String(po.id)}>
-                        <td className="px-4 py-2.5 font-mono font-semibold text-[#2563EB]">{String(po.order_number)}</td>
-                        <td className="px-4 py-2.5">{lang === 'ar' ? String(po.customer_name_ar) : String(po.customer_name)}</td>
-                        <td className="px-4 py-2.5"><StatusIndicator status={String(po.picking_status || po.status)} /></td>
-                        <td className="px-4 py-2.5"><StatusIndicator status={String(po.packing_status || po.status)} /></td>
-                        <td className="px-4 py-2.5">
-                          {workspaceData.permissions.canPack && (
-                            <button
-                              type="button"
-                              onClick={() => onNavigate('packing')}
-                              className="px-2.5 py-1 rounded bg-[#2563EB] text-white font-medium"
-                            >
-                              {lang === 'ar' ? 'فتح محطة التعبئة' : 'Open Packing Station'}
-                            </button>
-                          )}
-                        </td>
+              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+                <div className="overflow-x-auto w-full">
+                  <table className="w-full text-xs">
+                    <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
+                      <tr>
+                        <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Picking State</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Packing State</th>
+                        <th className="px-4 py-2.5 text-start font-semibold">Action</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E7EB]">
+                      {workspaceData.packingQueue.map((po) => (
+                        <tr key={String(po.id)} className="hover:bg-[#F8FAFC]">
+                          <td className="px-4 py-2.5 font-mono font-semibold text-[#2563EB]">{String(po.order_number)}</td>
+                          <td className="px-4 py-2.5">{lang === 'ar' ? String(po.customer_name_ar) : String(po.customer_name)}</td>
+                          <td className="px-4 py-2.5"><StatusIndicator status={String(po.picking_status || po.status)} /></td>
+                          <td className="px-4 py-2.5"><StatusIndicator status={String(po.packing_status || po.status)} /></td>
+                          <td className="px-4 py-2.5">
+                            {workspaceData.permissions.canPack && (
+                              <button
+                                type="button"
+                                onClick={() => onNavigate('packing')}
+                                className="px-2.5 py-1 rounded-lg bg-[#0F172A] text-white font-medium hover:bg-[#1E293B]"
+                              >
+                                {lang === 'ar' ? 'فتح محطة التعبئة' : 'Open Packing Station'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>

@@ -64,10 +64,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({ user, lang }) => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 w-full">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navProducts}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navProducts}</h1>
           <p className="text-xs text-[#64748B]">
             {lang === 'ar'
               ? 'دليل الأصناف والباركود والمواصفات اللوجستية (Item000001 وما بعده)'
@@ -75,48 +75,48 @@ export const ProductsView: React.FC<ProductsViewProps> = ({ user, lang }) => {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{t.refresh}</span>
+          </button>
           {user.permissions.includes('products.write') && (
             <button
               type="button"
               onClick={() => setModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'إضافة صنف' : 'New Product'}</span>
             </button>
           )}
-          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{t.refresh}</span>
-          </button>
         </div>
       </div>
 
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3">
-        <div className="relative w-72">
-          <Search className="w-3.5 h-3.5 text-[#64748B] absolute start-2.5 top-2" />
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-3">
+        <div className="relative w-full sm:w-80">
+          <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute start-3 top-2.5" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={lang === 'ar' ? 'بحث بالكود، الاسم، الباركود...' : 'Search Item code, name, or barcode...'}
-            className="w-full ps-8 pe-3 py-1.5 text-xs border border-[#E5E7EB] rounded"
+            className="w-full h-9 ps-9 pe-3 text-xs bg-[#F4F6F9] border border-transparent rounded-lg focus:bg-[#FFFFFF] focus:border-[#CBD5E1] focus:outline-none"
           />
         </div>
       </div>
 
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="overflow-x-auto w-full">
           <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
               <tr>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.itemCode}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.itemName}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'التصنيف' : 'Category'}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.barcode}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'الوحدة' : 'UOM'}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'الوزن' : 'Weight'}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'سعر البيع' : 'Selling Price'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.itemCode}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.itemName}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'التصنيف' : 'Category'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.barcode}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الوحدة' : 'UOM'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الوزن' : 'Weight'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'سعر البيع' : 'Selling Price'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">

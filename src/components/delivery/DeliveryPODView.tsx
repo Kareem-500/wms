@@ -75,35 +75,35 @@ export const DeliveryPODView: React.FC<DeliveryPODViewProps> = ({ user, lang, on
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 w-full">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navDelivery}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navDelivery}</h1>
           <p className="text-xs text-[#64748B]">
             {lang === 'ar'
               ? 'تسجيل إثبات التسليم الفعلي للعميل (تسليم كامل / جزئي / مرتجع) وتوليد الفاتورة التلقائية'
               : 'Record signed Proof of Delivery (POD) with recipient verification, partial exceptions, and automated invoicing'}
           </p>
         </div>
-        <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
+        <button type="button" onClick={load} className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>{t.refresh}</span>
         </button>
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
 
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="overflow-x-auto w-full">
           <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
               <tr>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">BOL / Shipment</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Recipient / POD</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.orderNo}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">BOL / Shipment</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.customer}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Recipient / POD</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">

@@ -124,9 +124,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ lang }) => {
   };
 
   return (
-    <div className="space-y-5 max-w-4xl">
+    <div className="space-y-5 w-full">
       <div>
-        <h1 className="text-lg font-bold text-[#172033]">{t.navSettings}</h1>
+        <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navSettings}</h1>
         <p className="text-xs text-[#64748B]">
           {lang === 'ar'
             ? 'إعدادات الشركة، تقويم أيام العمل والعطلات الرسمية، وتصدير واستعادة النسخ الاحتياطية'
@@ -134,12 +134,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ lang }) => {
         </p>
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
-      {msg && <div className="p-3 rounded border border-green-200 bg-green-50 text-xs text-[#16A34A]">{msg}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
+      {msg && <div className="p-3 rounded-lg border border-green-200 bg-green-50 text-xs text-[#16A34A]">{msg}</div>}
 
-      <form onSubmit={handleSave} className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-5 space-y-4 text-xs">
-        <h2 className="text-sm font-semibold text-[#172033]">{lang === 'ar' ? 'إعدادات الشركة والتشغيل' : 'Company & Operational Defaults'}</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <form onSubmit={handleSave} className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-5 space-y-4 text-xs">
+        <h2 className="text-sm font-semibold text-[#0F172A]">{lang === 'ar' ? 'إعدادات الشركة والتشغيل' : 'Company & Operational Defaults'}</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
             { key: 'company_name', label: 'Company Name (EN)' },
             { key: 'company_name_ar', label: 'Company Name (AR)' },
@@ -151,18 +151,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ lang }) => {
             { key: 'bol_prefix', label: 'BOL Prefix' },
           ].map((field) => (
             <div key={field.key}>
-              <label className="block font-medium text-[#172033] mb-1">{field.label}</label>
+              <label className="block font-medium text-[#0F172A] mb-1">{field.label}</label>
               <input
                 type="text"
                 value={settings[field.key] || ''}
                 onChange={(e) => setSettings({ ...settings, [field.key]: e.target.value })}
-                className="w-full px-3 py-1.5 border border-[#E5E7EB] rounded"
+                className="w-full px-3 py-1.5 border border-[#E5E7EB] rounded-lg"
               />
             </div>
           ))}
         </div>
         <div className="flex justify-end pt-2">
-          <button type="submit" className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#2563EB] text-white rounded font-medium">
+          <button type="submit" className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F172A] text-white rounded-lg font-medium hover:bg-[#1E293B]">
             <Save className="w-3.5 h-3.5" />
             <span>{t.save}</span>
           </button>
@@ -170,10 +170,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ lang }) => {
       </form>
 
       {/* Official Working Weekdays & Holidays Calendar */}
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-5 space-y-4 text-xs">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-5 space-y-4 text-xs">
         <div className="flex items-center gap-2">
-          <Calendar className="w-4 h-4 text-[#2563EB]" />
-          <h2 className="text-sm font-semibold text-[#172033]">
+          <Calendar className="w-4 h-4 text-[#0F172A]" />
+          <h2 className="text-sm font-semibold text-[#0F172A]">
             {lang === 'ar' ? 'تقويم أيام العمل والعطلات الرسمية' : 'Working Weekdays & Official Holidays Calendar'}
           </h2>
         </div>
@@ -186,8 +186,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ lang }) => {
             {workingDays.map((wd) => (
               <label
                 key={wd.weekday}
-                className={`flex items-center gap-2 px-2.5 py-2 border rounded cursor-pointer ${
-                  wd.is_working_day === 1 ? 'border-[#2563EB] bg-blue-50/40 text-[#172033]' : 'border-[#E5E7EB] bg-[#F7F8FA] text-[#64748B]'
+                className={`flex items-center gap-2 px-2.5 py-2 border rounded-lg cursor-pointer ${
+                  wd.is_working_day === 1 ? 'border-[#0F172A] bg-[#F8FAFC] text-[#0F172A]' : 'border-[#E5E7EB] bg-[#F4F6F9] text-[#64748B]'
                 }`}
               >
                 <input
@@ -207,7 +207,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ lang }) => {
             required
             value={newHoliday.holidayDate}
             onChange={(e) => setNewHoliday({ ...newHoliday, holidayDate: e.target.value })}
-            className="px-2.5 py-1.5 border border-[#E5E7EB] rounded"
+            className="px-2.5 py-1.5 border border-[#E5E7EB] rounded-lg"
           />
           <input
             type="text"
@@ -215,19 +215,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ lang }) => {
             value={newHoliday.name}
             onChange={(e) => setNewHoliday({ ...newHoliday, name: e.target.value })}
             placeholder="Holiday Name (EN)"
-            className="px-2.5 py-1.5 border border-[#E5E7EB] rounded"
+            className="px-2.5 py-1.5 border border-[#E5E7EB] rounded-lg"
           />
           <input
             type="text"
             value={newHoliday.nameAr}
             onChange={(e) => setNewHoliday({ ...newHoliday, nameAr: e.target.value })}
             placeholder="الاسم بالعربية"
-            className="px-2.5 py-1.5 border border-[#E5E7EB] rounded"
+            className="px-2.5 py-1.5 border border-[#E5E7EB] rounded-lg"
           />
           <select
             value={newHoliday.holidayType}
             onChange={(e) => setNewHoliday({ ...newHoliday, holidayType: e.target.value })}
-            className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+            className="px-2.5 py-1.5 border border-[#E5E7EB] rounded-lg bg-[#FFFFFF]"
           >
             <option value="Public Holiday">Public Holiday</option>
             <option value="Company Closure">Company Closure</option>
@@ -235,21 +235,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ lang }) => {
           </select>
           <button
             type="submit"
-            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-[#2563EB] text-white rounded font-medium"
+            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 bg-[#0F172A] text-white rounded-lg font-medium hover:bg-[#1E293B]"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{lang === 'ar' ? 'إضافة عطلة' : 'Add Holiday'}</span>
           </button>
         </form>
 
-        <div className="border border-[#E5E7EB] rounded overflow-hidden">
+        <div className="border border-[#E5E7EB] rounded-xl overflow-hidden">
           <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
               <tr>
-                <th className="px-3 py-2 text-start font-semibold">Date</th>
-                <th className="px-3 py-2 text-start font-semibold">Holiday Name</th>
-                <th className="px-3 py-2 text-start font-semibold">Type</th>
-                <th className="px-3 py-2 text-end font-semibold">Remove</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Date</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Holiday Name</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Type</th>
+                <th className="px-4 py-3 text-end font-semibold text-[11px]">Remove</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">

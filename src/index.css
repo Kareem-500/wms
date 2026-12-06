@@ -5,12 +5,13 @@
     --font-sans: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     --font-arabic: 'IBM Plex Sans Arabic', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-    --bg-canvas: #F7F8FA;
+    --bg-canvas: #F4F6F9;
     --bg-surface: #FFFFFF;
-    --text-primary: #172033;
+    --text-primary: #0F172A;
     --text-secondary: #64748B;
     --border-subtle: #E5E7EB;
-    --accent-primary: #2563EB;
+    --accent-primary: #0F172A;
+    --accent-blue: #2563EB;
     --status-success: #16A34A;
     --status-warning: #D97706;
     --status-danger: #DC2626;

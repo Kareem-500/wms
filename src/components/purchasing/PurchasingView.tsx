@@ -62,11 +62,11 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({ user, lang }) =>
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
+    <div className="w-full space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navPurchasing}</h1>
-          <p className="text-xs text-[#64748B]">
+          <h1 className="text-xl font-bold text-[#0F172A] tracking-tight">{t.navPurchasing}</h1>
+          <p className="text-xs text-[#64748B] mt-0.5">
             {lang === 'ar'
               ? 'أوامر الشراء واستلام البضائع بالمستودعات مع التسكين التلقائي وتحديث دفتر المخزون'
               : 'Purchase Orders & Warehouse Goods Receiving (GRN) with automatic Inventory Ledger putaway'}
@@ -77,57 +77,59 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({ user, lang }) =>
             <button
               type="button"
               onClick={() => setModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 px-3.5 h-9 text-xs font-medium rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B] shadow-xs"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'أمر شراء جديد' : 'Create Purchase Order'}</span>
             </button>
           )}
-          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
+          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>{t.refresh}</span>
           </button>
         </div>
       </div>
 
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-        <table className="w-full text-xs">
-          <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-            <tr>
-              <th className="px-4 py-2.5 text-start font-semibold">PO #</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'المورد' : 'Supplier'}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.warehouse}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.date}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.amount}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#E5E7EB]">
-            {pos.map((po) => (
-              <tr key={String(po.id)} className="hover:bg-[#F7F8FA]">
-                <td className="px-4 py-2.5 font-mono font-semibold">{String(po.po_number)}</td>
-                <td className="px-4 py-2.5">{lang === 'ar' ? String(po.supplier_name_ar) : String(po.supplier_name)}</td>
-                <td className="px-4 py-2.5">{String(po.warehouse_id)}</td>
-                <td className="px-4 py-2.5 tabular-nums text-[#64748B]">{String(po.order_date)}</td>
-                <td className="px-4 py-2.5"><FinancialCell value={po.total_amount} canView={canViewFinance} /></td>
-                <td className="px-4 py-2.5"><StatusIndicator status={String(po.status)} /></td>
-                <td className="px-4 py-2.5">
-                  {po.status !== 'Received' && user.permissions.includes('purchasing.execute') && (
-                    <button
-                      type="button"
-                      onClick={() => handleReceive(String(po.id))}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#16A34A] text-white font-medium"
-                    >
-                      <PackagePlus className="w-3 h-3" />
-                      <span>{lang === 'ar' ? 'استلام بالمستودع (GRN)' : 'Receive Goods'}</span>
-                    </button>
-                  )}
-                </td>
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+        <div className="overflow-x-auto w-full">
+          <table className="w-full text-xs">
+            <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
+              <tr>
+                <th className="px-4 py-2.5 text-start font-semibold">PO #</th>
+                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'المورد' : 'Supplier'}</th>
+                <th className="px-4 py-2.5 text-start font-semibold">{t.warehouse}</th>
+                <th className="px-4 py-2.5 text-start font-semibold">{t.date}</th>
+                <th className="px-4 py-2.5 text-start font-semibold">{t.amount}</th>
+                <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
+                <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-[#E5E7EB]">
+              {pos.map((po) => (
+                <tr key={String(po.id)} className="hover:bg-[#F8FAFC]">
+                  <td className="px-4 py-2.5 font-mono font-semibold text-[#0F172A]">{String(po.po_number)}</td>
+                  <td className="px-4 py-2.5">{lang === 'ar' ? String(po.supplier_name_ar) : String(po.supplier_name)}</td>
+                  <td className="px-4 py-2.5">{String(po.warehouse_id)}</td>
+                  <td className="px-4 py-2.5 tabular-nums text-[#64748B]">{String(po.order_date)}</td>
+                  <td className="px-4 py-2.5"><FinancialCell value={po.total_amount} canView={canViewFinance} /></td>
+                  <td className="px-4 py-2.5"><StatusIndicator status={String(po.status)} /></td>
+                  <td className="px-4 py-2.5">
+                    {po.status !== 'Received' && user.permissions.includes('purchasing.execute') && (
+                      <button
+                        type="button"
+                        onClick={() => handleReceive(String(po.id))}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#16A34A] text-white font-medium hover:bg-green-700"
+                      >
+                        <PackagePlus className="w-3 h-3" />
+                        <span>{lang === 'ar' ? 'استلام بالمستودع (GRN)' : 'Receive Goods'}</span>
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {modalOpen && (

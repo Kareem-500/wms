@@ -68,11 +68,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, lang, activeWare
   const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
 
   return (
-    <div className="space-y-4">
+    <div className="w-full space-y-4">
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navReports}</h1>
-          <p className="text-xs text-[#64748B]">
+          <h1 className="text-xl font-bold text-[#0F172A] tracking-tight">{t.navReports}</h1>
+          <p className="text-xs text-[#64748B] mt-0.5">
             {lang === 'ar'
               ? '16 تقريرًا تشغيليًا وماليًا مباشرًا من قاعدة البيانات الموحدة مع تصدير CSV والطباعة'
               : '16 real-time SQLite operational and financial reports with RBAC protection & CSV/Print export'}
@@ -83,7 +83,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, lang, activeWare
             type="button"
             disabled={rows.length === 0}
             onClick={() => exportRowsToCsv(`${selectedReport}.csv`, rows)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F7F8FA] disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-medium rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F8FAFC] disabled:opacity-40"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{t.exportCsv}</span>
@@ -91,7 +91,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, lang, activeWare
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+            className="inline-flex items-center gap-1.5 px-3.5 h-9 text-xs font-medium rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B] shadow-xs"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>{t.print}</span>
@@ -100,13 +100,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, lang, activeWare
       </div>
 
       {/* Filters */}
-      <div className="no-print bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3 flex flex-wrap items-end gap-3 text-xs">
-        <div className="min-w-64">
-          <label className="block font-medium text-[#172033] mb-1">{lang === 'ar' ? 'اختر التقرير' : 'Select Report'}</label>
+      <div className="no-print bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-3 flex flex-wrap items-end gap-3 text-xs shadow-xs">
+        <div className="min-w-64 flex-1 sm:flex-initial">
+          <label className="block font-medium text-[#0F172A] mb-1">{lang === 'ar' ? 'اختر التقرير' : 'Select Report'}</label>
           <select
             value={selectedReport}
             onChange={(e) => setSelectedReport(e.target.value)}
-            className="w-full px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+            className="w-full px-2.5 py-1.5 border border-[#E5E7EB] rounded-lg bg-[#FFFFFF]"
           >
             {visibleReports.map((r) => (
               <option key={r.id} value={r.id}>{lang === 'ar' ? r.ar : r.en}</option>
@@ -114,35 +114,35 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, lang, activeWare
           </select>
         </div>
         <div>
-          <label className="block font-medium text-[#172033] mb-1">{lang === 'ar' ? 'من تاريخ' : 'From Date'}</label>
-          <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="px-2.5 py-1.5 border border-[#E5E7EB] rounded" />
+          <label className="block font-medium text-[#0F172A] mb-1">{lang === 'ar' ? 'من تاريخ' : 'From Date'}</label>
+          <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="px-2.5 py-1.5 border border-[#E5E7EB] rounded-lg" />
         </div>
         <div>
-          <label className="block font-medium text-[#172033] mb-1">{lang === 'ar' ? 'إلى تاريخ' : 'To Date'}</label>
-          <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="px-2.5 py-1.5 border border-[#E5E7EB] rounded" />
+          <label className="block font-medium text-[#0F172A] mb-1">{lang === 'ar' ? 'إلى تاريخ' : 'To Date'}</label>
+          <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="px-2.5 py-1.5 border border-[#E5E7EB] rounded-lg" />
         </div>
         <button
           type="button"
           onClick={() => loadReport()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#F7F8FA] border border-[#E5E7EB] font-medium"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-[#E5E7EB] font-medium hover:bg-[#F1F5F9]"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>{t.refresh}</span>
         </button>
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
 
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
         <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[#172033]">
+          <h2 className="text-sm font-semibold text-[#0F172A]">
             {REPORT_CATALOG.find((r) => r.id === selectedReport)?.[lang === 'ar' ? 'ar' : 'en']}
           </h2>
           <span className="text-xs text-[#64748B] tabular-nums">{rows.length} rows</span>
         </div>
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto w-full">
           <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
               <tr>
                 {columns.map((col) => (
                   <th key={col} className="px-4 py-2.5 text-start font-semibold uppercase tracking-wider text-[11px]">
@@ -160,12 +160,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, lang, activeWare
                 </tr>
               ) : (
                 rows.map((r, i) => (
-                  <tr key={i} className="hover:bg-[#F7F8FA]">
+                  <tr key={i} className="hover:bg-[#F8FAFC]">
                     {columns.map((col) => {
                       const val = r[col];
                       const display = val === null || val === undefined ? '—' : typeof val === 'number' ? val.toLocaleString('en-US') : String(val);
                       return (
-                        <td key={col} className="px-4 py-2 tabular-nums text-[#172033]">
+                        <td key={col} className="px-4 py-2 tabular-nums text-[#0F172A]">
                           {display}
                         </td>
                       );

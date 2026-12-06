@@ -202,33 +202,33 @@ export const PickingView: React.FC<PickingViewProps> = ({ user, lang, activeWare
   const canSupervise = user.permissions.includes('picking.supervise');
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 w-full">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navPicking}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navPicking}</h1>
           <p className="text-xs text-[#64748B]">
             {t.rulePickNotice} · {lang === 'ar' ? 'المستخدم الموثق تلقائياً:' : 'Authenticated Picker:'}{' '}
-            <strong className="text-[#172033]">{user.name}</strong> ({user.id})
+            <strong className="text-[#0F172A]">{user.name}</strong> ({user.id})
           </p>
         </div>
         <button
           type="button"
           onClick={load}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+          className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>{t.refresh}</span>
         </button>
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">{error}</div>}
-      {msg && <div className="p-3 rounded border border-green-200 bg-green-50 text-xs text-[#16A34A] font-medium">{msg}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">{error}</div>}
+      {msg && <div className="p-3 rounded-lg border border-green-200 bg-green-50 text-xs text-[#16A34A] font-medium">{msg}</div>}
 
       {/* Allocated Orders needing Single-Warehouse Picking Lists */}
       {allocatedOrders.length > 0 && (
-        <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-[#E5E7EB]">
-            <h2 className="text-sm font-semibold text-[#172033]">
+        <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+          <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#F8FAFC]">
+            <h2 className="text-sm font-semibold text-[#0F172A]">
               {lang === 'ar'
                 ? 'طلبات مخصصة جاهزة لإصدار إذن تجهيز مستقل لكل مستودع'
                 : 'Allocated Orders Ready for Single-Warehouse Picking List Generation'}
@@ -241,7 +241,7 @@ export const PickingView: React.FC<PickingViewProps> = ({ user, lang, activeWare
               return (
                 <div key={String(o.id)} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
-                    <span className="font-mono font-bold text-[#172033]">{String(o.order_number)}</span>
+                    <span className="font-mono font-bold text-[#0F172A]">{String(o.order_number)}</span>
                     <span className="mx-2 text-[#64748B]">·</span>
                     <span>{lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}</span>
                     {whIds.length > 1 && (
@@ -257,7 +257,7 @@ export const PickingView: React.FC<PickingViewProps> = ({ user, lang, activeWare
                           key={wh}
                           type="button"
                           onClick={() => handleCreatePickList(o, wh)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#2563EB] text-white font-medium hover:bg-blue-700"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F172A] text-white font-medium hover:bg-[#1E293B]"
                         >
                           <ClipboardList className="w-3.5 h-3.5" />
                           <span>{lang === 'ar' ? `إنشاء إذن (${wh})` : `Create Pick List (${wh})`}</span>
@@ -272,26 +272,26 @@ export const PickingView: React.FC<PickingViewProps> = ({ user, lang, activeWare
       )}
 
       {/* Active Picking Lists */}
-      <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
         <div className="px-4 py-3 border-b border-[#E5E7EB]">
-          <h2 className="text-sm font-semibold text-[#172033]">
+          <h2 className="text-sm font-semibold text-[#0F172A]">
             {lang === 'ar'
               ? 'قائمة أذون التجهيز والتأكيد التراكمي (منع التكرار)'
               : 'Paper Picking Lists & Cumulative Duplicate-Proof Confirmation'}
           </h2>
         </div>
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto w-full">
           <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
               <tr>
-                <th className="px-4 py-2.5 text-start font-semibold">Pick #</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.orderNo}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.warehouse}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Authenticated Picker</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Ordered / Picked / Rem</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Printed</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Pick #</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.orderNo}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.warehouse}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Authenticated Picker</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Ordered / Picked / Rem</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Printed</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">

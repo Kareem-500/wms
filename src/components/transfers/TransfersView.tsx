@@ -71,10 +71,10 @@ export const TransfersView: React.FC<TransfersViewProps> = ({ user, lang, onPrin
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 w-full">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navTransfers}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navTransfers}</h1>
           <p className="text-xs text-[#64748B]">
             {lang === 'ar'
               ? 'أوامر التحويل المخزني بين مستودعات الشركة مع الصرف والاستلام'
@@ -82,36 +82,37 @@ export const TransfersView: React.FC<TransfersViewProps> = ({ user, lang, onPrin
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{t.refresh}</span>
+          </button>
           {user.permissions.includes('transfers.execute') && (
             <button
               type="button"
               onClick={() => setModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'إنشاء تحويل مخزني' : 'New Transfer'}</span>
             </button>
           )}
-          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{t.refresh}</span>
-          </button>
         </div>
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
 
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-        <table className="w-full text-xs">
-          <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-            <tr>
-              <th className="px-4 py-2.5 text-start font-semibold">Transfer #</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'المسار' : 'Route'}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'الأصناف' : 'Items'}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
-              <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
-            </tr>
-          </thead>
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="overflow-x-auto w-full">
+          <table className="w-full text-xs">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
+              <tr>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Transfer #</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المسار' : 'Route'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الأصناف' : 'Items'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
+              </tr>
+            </thead>
           <tbody className="divide-y divide-[#E5E7EB]">
             {transfers.map((trf) => {
               const lines = (trf.lines as Array<Record<string, unknown>>) || [];
@@ -174,6 +175,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({ user, lang, onPrin
             })}
           </tbody>
         </table>
+        </div>
       </div>
 
       {modalOpen && (

@@ -53,10 +53,10 @@ export const WMSLocationsView: React.FC<WMSLocationsViewProps> = ({ user, lang, 
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 w-full">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navWMS}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navWMS}</h1>
           <p className="text-xs text-[#64748B]">
             {lang === 'ar'
               ? 'الهيكل المكاني للمستودعات: المنطقة - الممر - الرف - المستوى - الخانة'
@@ -64,57 +64,57 @@ export const WMSLocationsView: React.FC<WMSLocationsViewProps> = ({ user, lang, 
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{t.refresh}</span>
+          </button>
           {user.permissions.includes('warehouse.write') && (
             <button
               type="button"
               onClick={() => setModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'إضافة موقع تخزيني' : 'Add Bin Location'}</span>
             </button>
           )}
-          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{t.refresh}</span>
-          </button>
         </div>
       </div>
 
       {/* Warehouses Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {warehouses.map((w) => (
-          <div key={String(w.id)} className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-4 space-y-2">
+          <div key={String(w.id)} className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-4 space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-mono text-xs font-bold text-[#2563EB]">{String(w.code)}</span>
               <StatusIndicator status="Active" />
             </div>
-            <div className="text-sm font-semibold text-[#172033]">{lang === 'ar' ? String(w.name_ar) : String(w.name)}</div>
+            <div className="text-sm font-semibold text-[#0F172A]">{lang === 'ar' ? String(w.name_ar) : String(w.name)}</div>
             <div className="text-xs text-[#64748B]">{String(w.address)}</div>
             <div className="pt-2 border-t border-[#E5E7EB] flex items-center justify-between text-xs text-[#64748B]">
               <span>{lang === 'ar' ? 'المدير:' : 'Manager:'} {String(w.manager_name)}</span>
-              <span className="tabular-nums font-semibold text-[#172033]">{String(w.current_utilization_pct)}% Utilized</span>
+              <span className="tabular-nums font-semibold text-[#0F172A]">{String(w.current_utilization_pct)}% Utilized</span>
             </div>
           </div>
         ))}
       </div>
 
       {/* Locations Table */}
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
         <div className="px-4 py-3 border-b border-[#E5E7EB]">
-          <h2 className="text-sm font-semibold text-[#172033]">{lang === 'ar' ? 'مواقع التخزين والخانات' : 'Spatial Bin Locations'}</h2>
+          <h2 className="text-sm font-semibold text-[#0F172A]">{lang === 'ar' ? 'مواقع التخزين والخانات' : 'Spatial Bin Locations'}</h2>
         </div>
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto w-full">
           <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
               <tr>
-                <th className="px-4 py-2.5 text-start font-semibold">Location Code</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.warehouse}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Zone</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Aisle / Rack / Shelf / Bin</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Max Weight</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Location Code</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.warehouse}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Zone</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Aisle / Rack / Shelf / Bin</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">Max Weight</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">

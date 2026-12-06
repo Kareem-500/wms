@@ -140,29 +140,29 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
   const cartons = (selectedOrder?.cartons as Array<Record<string, unknown>>) || [];
 
   return (
-    <div className="space-y-4">
+    <div className="w-full space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navPacking}</h1>
-          <p className="text-xs text-[#64748B]">
+          <h1 className="text-xl font-bold text-[#0F172A] tracking-tight">{t.navPacking}</h1>
+          <p className="text-xs text-[#64748B] mt-0.5">
             {lang === 'ar'
               ? 'محطة المسح الضوئي وتغليف الطرود مع منع التكرار والأصناف الخاطئة والكميات الزائدة'
               : 'Industrial USB barcode scanning, 800ms duplicate guard, carton weighing, and mismatch blocking'}
           </p>
         </div>
-        <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
+        <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>{t.refresh}</span>
         </button>
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">{error}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">{error}</div>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
         {/* Left: Batch Order Queue */}
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
           <div className="px-4 py-3 border-b border-[#E5E7EB]">
-            <h2 className="text-sm font-semibold text-[#172033]">
+            <h2 className="text-sm font-semibold text-[#0F172A]">
               {lang === 'ar' ? 'الطلبات الجاهزة للتعبئة' : 'Picked Orders Queue'} ({orders.length})
             </h2>
           </div>
@@ -195,15 +195,15 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
         </div>
 
         {/* Right: Active Scanning & Carton Workbench */}
-        <div className="lg:col-span-2 space-y-4">
+        <div className="lg:col-span-3 space-y-4">
           {selectedOrder ? (
             <>
               {/* Scanner Input Card */}
-              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-4 space-y-3">
+              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-4 space-y-3 shadow-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <ScanBarcode className="w-4 h-4 text-[#2563EB]" />
-                    <span className="text-sm font-semibold text-[#172033]">
+                    <span className="text-sm font-semibold text-[#0F172A]">
                       {String(selectedOrder.order_number)} — {lang === 'ar' ? 'مسح الباركود' : 'Barcode Scanner Wedge'}
                     </span>
                   </div>
@@ -214,7 +214,7 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
                         <button
                           type="button"
                           onClick={() => onPrintPacking(String(selectedOrder.order_number), 'packing_list')}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-[#E5E7EB] rounded hover:bg-[#F7F8FA]"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#E5E7EB] rounded-lg hover:bg-[#F8FAFC]"
                         >
                           <Printer className="w-3.5 h-3.5" />
                           <span>{lang === 'ar' ? 'بيان التعبئة' : 'Packing List'}</span>
@@ -222,7 +222,7 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
                         <button
                           type="button"
                           onClick={() => onPrintPacking(String(selectedOrder.order_number), 'carton_labels')}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-[#E5E7EB] rounded hover:bg-[#F7F8FA]"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#E5E7EB] rounded-lg hover:bg-[#F8FAFC]"
                         >
                           <Printer className="w-3.5 h-3.5" />
                           <span>{lang === 'ar' ? 'ملصقات الطرود' : 'Carton Labels'}</span>
@@ -245,16 +245,16 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
                     value={barcodeInput}
                     onChange={(e) => setBarcodeInput(e.target.value)}
                     placeholder={lang === 'ar' ? 'امسح الباركود أو اكتب كود الصنف...' : 'Scan EAN-13 barcode or Item code (Enter)...'}
-                    className="flex-1 min-w-48 px-3 py-2 text-sm font-mono border border-[#E5E7EB] rounded focus:outline-none focus:border-[#2563EB]"
+                    className="flex-1 min-w-48 px-3 py-2 text-sm font-mono border border-[#E5E7EB] rounded-lg focus:outline-none focus:border-[#2563EB]"
                   />
-                  <button type="submit" className="px-4 py-2 text-xs font-medium bg-[#2563EB] text-white rounded hover:bg-blue-700">
+                  <button type="submit" className="px-4 py-2 text-xs font-medium bg-[#0F172A] text-white rounded-lg hover:bg-[#1E293B]">
                     {lang === 'ar' ? 'تسجيل مسح' : 'Verify Scan'}
                   </button>
                 </form>
 
                 {scanFeedback && (
                   <div
-                    className={`p-2.5 rounded border text-xs font-medium flex items-center gap-2 ${
+                    className={`p-2.5 rounded-lg border text-xs font-medium flex items-center gap-2 ${
                       scanFeedback.ok
                         ? 'bg-green-50 border-green-200 text-[#16A34A]'
                         : 'bg-red-50 border-red-200 text-[#DC2626]'
@@ -266,17 +266,17 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
                 )}
 
                 {/* Order Lines & Scan Counts */}
-                <div className="overflow-x-auto border border-[#E5E7EB] rounded">
+                <div className="overflow-x-auto border border-[#E5E7EB] rounded-lg">
                   <table className="w-full text-xs">
-                    <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+                    <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
                       <tr>
-                        <th className="px-3 py-2 text-start">{t.itemCode}</th>
-                        <th className="px-3 py-2 text-start">{t.barcode}</th>
-                        <th className="px-3 py-2 text-start">Ordered</th>
-                        <th className="px-3 py-2 text-start">Picked</th>
-                        <th className="px-3 py-2 text-start">Packed</th>
-                        <th className="px-3 py-2 text-start">In Draft Carton</th>
-                        <th className="px-3 py-2 text-start">Quick Scan</th>
+                        <th className="px-3 py-2.5 text-start font-semibold">{t.itemCode}</th>
+                        <th className="px-3 py-2.5 text-start font-semibold">{t.barcode}</th>
+                        <th className="px-3 py-2.5 text-start font-semibold">Ordered</th>
+                        <th className="px-3 py-2.5 text-start font-semibold">Picked</th>
+                        <th className="px-3 py-2.5 text-start font-semibold">Packed</th>
+                        <th className="px-3 py-2.5 text-start font-semibold">In Draft Carton</th>
+                        <th className="px-3 py-2.5 text-start font-semibold">Quick Scan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E5E7EB]">
@@ -329,7 +329,7 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
                   <button
                     type="button"
                     onClick={handleCreateCarton}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded bg-[#172033] text-white hover:bg-slate-800"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B]"
                   >
                     <PackageCheck className="w-3.5 h-3.5" />
                     <span>{lang === 'ar' ? 'إغلاق الطرد الحالي' : 'Seal Draft Carton'}</span>
@@ -338,17 +338,17 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
               </div>
 
               {/* Sealed Cartons & Complete Packing */}
-              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-4 space-y-3">
+              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-4 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-[#172033]">
+                  <h3 className="text-sm font-semibold text-[#0F172A]">
                     {lang === 'ar' ? 'الطرود المغلقة' : 'Sealed Cartons'} ({cartons.length})
                   </h3>
                 </div>
                 {cartons.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {cartons.map((c) => (
-                      <div key={String(c.id)} className="p-2.5 border border-[#E5E7EB] rounded bg-[#F7F8FA] text-xs">
-                        <div className="font-mono font-semibold text-[#172033]">{String(c.carton_number)}</div>
+                      <div key={String(c.id)} className="p-2.5 border border-[#E5E7EB] rounded-lg bg-[#F8FAFC] text-xs">
+                        <div className="font-mono font-semibold text-[#0F172A]">{String(c.carton_number)}</div>
                         <div className="text-[#64748B] mt-0.5 tabular-nums">
                           {String(c.weight_kg)} kg · {String(c.length_cm)}×{String(c.width_cm)}×{String(c.height_cm)} cm
                         </div>
@@ -367,14 +367,14 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
                           value={overrideReason}
                           onChange={(e) => setOverrideReason(e.target.value)}
                           placeholder={lang === 'ar' ? 'سبب استثناء المشرف (عند وجود فرق كميات فقط)...' : 'Supervisor override reason (only if mismatch)...'}
-                          className="w-full px-2.5 py-1.5 text-xs border border-[#E5E7EB] rounded"
+                          className="w-full px-2.5 py-1.5 text-xs border border-[#E5E7EB] rounded-lg"
                         />
                       </div>
                     )}
                     <button
                       type="button"
                       onClick={handleCompletePacking}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded bg-[#16A34A] text-white hover:bg-green-700"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-[#16A34A] text-white hover:bg-green-700"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>{lang === 'ar' ? 'اعتماد التعبئة وتحويل للشحن' : 'Complete Packing & Stage for Ship'}</span>
@@ -384,15 +384,15 @@ export const PackingStationView: React.FC<PackingStationViewProps> = ({ user, la
               </div>
             </>
           ) : (
-            <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-8 text-center text-xs text-[#64748B]">
+            <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-8 text-center text-xs text-[#64748B] shadow-xs">
               {lang === 'ar' ? 'اختر طلبًا مجهزًا من القائمة للبدء في المسح والتغليف.' : 'Select a picked order from the queue to start scanning & packing.'}
             </div>
           )}
 
           {/* Recent Scan Events Log */}
-          <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-[#E5E7EB]">
-              <h3 className="text-xs font-semibold text-[#172033]">{lang === 'ar' ? 'سجل محطة الباركود الأخير' : 'Recent Scan Event Log'}</h3>
+          <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+            <div className="px-4 py-2.5 border-b border-[#E5E7EB] bg-[#F1F5F9]">
+              <h3 className="text-xs font-semibold text-[#0F172A]">{lang === 'ar' ? 'سجل محطة الباركود الأخير' : 'Recent Scan Event Log'}</h3>
             </div>
             <div className="max-h-48 overflow-y-auto divide-y divide-[#E5E7EB]">
               {recentScans.slice(0, 12).map((ev) => (

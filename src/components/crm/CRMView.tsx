@@ -57,48 +57,48 @@ export const CRMView: React.FC<CRMViewProps> = ({ user, lang }) => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 w-full">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navCRM}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navCRM}</h1>
           <p className="text-xs text-[#64748B]">
             {lang === 'ar' ? 'إدارة ملفات العملاء وحدود الائتمان وحالات الإيقاف' : 'Customer directory, credit limits, and Operations compliance holds'}
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={load}
+            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F8FAFC]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{t.refresh}</span>
+          </button>
           {user.permissions.includes('customers.write') && (
             <button
               type="button"
               onClick={() => setModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'إضافة عميل' : 'New Customer'}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={load}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border border-[#E5E7EB] bg-[#FFFFFF]"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{t.refresh}</span>
-          </button>
         </div>
       </div>
 
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="overflow-x-auto w-full">
           <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+            <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
               <tr>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'الكود' : 'Code'}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.customer}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'المدينة' : 'City'}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'حد الائتمان' : 'Credit Limit'}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{lang === 'ar' ? 'الرصيد الحالي' : 'Balance'}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الكود' : 'Code'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.customer}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المدينة' : 'City'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'حد الائتمان' : 'Credit Limit'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الرصيد الحالي' : 'Balance'}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">

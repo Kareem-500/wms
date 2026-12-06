@@ -52,10 +52,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [activeWarehouseId]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 w-full">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navDashboard}</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navDashboard}</h1>
           <p className="text-xs text-[#64748B] mt-0.5">
             {lang === 'ar'
               ? 'متابعة حية لدورة التشغيل الموحدة من أمر البيع حتى التسليم والفوترة'
@@ -65,7 +65,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <button
           type="button"
           onClick={load}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F7F8FA]"
+          className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F8FAFC]"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>{t.refresh}</span>
@@ -73,13 +73,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Business Rule Reminder */}
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg px-4 py-3 text-xs text-[#64748B] flex flex-wrap gap-x-6 gap-y-1">
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl px-4 py-3 text-xs text-[#64748B] flex flex-wrap gap-x-6 gap-y-1">
         <span>• {t.rulePickNotice}</span>
         <span>• {t.ruleShipNotice}</span>
       </div>
 
-      {/* Workflow Stage Pipeline */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      {/* Divided Workflow Stage Strip */}
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x rtl:divide-x-reverse divide-[#E5E7EB]">
         {[
           { label: lang === 'ar' ? 'انتظار التجهيز' : 'Awaiting Pick', count: kpis.pendingPicking || 0, mod: 'picking' as NavModule },
           { label: lang === 'ar' ? 'قيد التجهيز' : 'Picking Floor', count: kpis.pickingInProgress || 0, mod: 'picking' as NavModule },
@@ -90,11 +90,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             key={stage.label}
             type="button"
             onClick={() => onNavigate(stage.mod)}
-            className="text-start bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-4 hover:border-[#2563EB] transition-colors"
+            className="text-start px-5 py-4 hover:bg-[#F8FAFC] transition-colors"
           >
             <div className="text-xs font-medium text-[#64748B]">{stage.label}</div>
             <div className="mt-1.5 flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-[#172033] tabular-nums">{stage.count}</span>
+              <span className="text-2xl font-bold text-[#0F172A] tabular-nums">{stage.count}</span>
               <ArrowRight className="w-4 h-4 text-[#2563EB]" />
             </div>
           </button>
@@ -102,9 +102,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="lg:col-span-2 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+        <div className="lg:col-span-2 bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-[#172033]">
+            <h2 className="text-sm font-semibold text-[#0F172A]">
               {lang === 'ar' ? 'أحدث أوامر البيع' : 'Latest Sales Orders'}
             </h2>
             <button type="button" onClick={() => onNavigate('sales')} className="text-xs text-[#2563EB] font-medium hover:underline">
@@ -113,25 +113,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
-              <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+              <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
                 <tr>
-                  <th className="px-4 py-2 text-start font-semibold">{t.orderNo}</th>
-                  <th className="px-4 py-2 text-start font-semibold">{t.customer}</th>
-                  <th className="px-4 py-2 text-start font-semibold">{t.warehouse}</th>
-                  <th className="px-4 py-2 text-start font-semibold">{t.status}</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.orderNo}</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.customer}</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.warehouse}</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
                 {recentOrders.map((o) => (
-                  <tr key={String(o.id)} className="hover:bg-[#F7F8FA]">
-                    <td className="px-4 py-2.5 font-mono font-semibold text-[#2563EB]">
+                  <tr key={String(o.id)} className="hover:bg-[#F8FAFC]">
+                    <td className="px-4 py-3 font-mono font-semibold text-[#2563EB]">
                       <button type="button" onClick={() => onInspectOrder(String(o.id))} className="hover:underline">
                         {String(o.order_number)}
                       </button>
                     </td>
-                    <td className="px-4 py-2.5">{lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}</td>
-                    <td className="px-4 py-2.5 text-[#64748B]">{String(o.warehouse_id)}</td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-4 py-3">{lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}</td>
+                    <td className="px-4 py-3 text-[#64748B]">{String(o.warehouse_id)}</td>
+                    <td className="px-4 py-3">
                       <StatusIndicator status={String(o.status)} />
                     </td>
                   </tr>
@@ -141,9 +141,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-[#E5E7EB]">
-            <h2 className="text-sm font-semibold text-[#172033]">
+            <h2 className="text-sm font-semibold text-[#0F172A]">
               {lang === 'ar' ? 'توزيع الحالات التشغيلية' : 'Orders by Status'}
             </h2>
           </div>

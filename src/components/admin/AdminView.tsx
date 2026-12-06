@@ -161,11 +161,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="w-full space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-[#172033]">{t.navAdmin}</h1>
-          <p className="text-xs text-[#64748B]">
+          <h1 className="text-xl font-bold text-[#0F172A] tracking-tight">{t.navAdmin}</h1>
+          <p className="text-xs text-[#64748B] mt-0.5">
             {lang === 'ar'
               ? 'إدارة حسابات الأقسام، صلاحيات مستودعات أنشاص 1–4، مصفوفة الصلاحيات، وسجل التدقيق'
               : 'Manage department accounts, Anshas 1–4 warehouse permission matrix, RBAC roles, and Audit Trail'}
@@ -175,22 +175,22 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2563EB] text-white hover:bg-blue-700"
+            className="inline-flex items-center gap-1.5 px-3.5 h-9 text-xs font-medium rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B] shadow-xs"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{lang === 'ar' ? 'إضافة مستخدم' : 'Create User'}</span>
           </button>
-          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF]">
+          <button type="button" onClick={load} className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] hover:bg-[#F8FAFC]">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>{t.refresh}</span>
           </button>
         </div>
       </div>
 
-      {error && <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
-      {msg && <div className="p-3 rounded border border-green-200 bg-green-50 text-xs text-[#16A34A]">{msg}</div>}
+      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
+      {msg && <div className="p-3 rounded-lg border border-green-200 bg-green-50 text-xs text-[#16A34A]">{msg}</div>}
 
-      <div className="flex flex-wrap gap-2 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-2.5">
+      <div className="flex flex-wrap gap-2 bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-2 shadow-xs">
         {[
           { id: 'users', label: lang === 'ar' ? 'المستخدمون وكلمات المرور' : 'Department Users' },
           { id: 'warehouses', label: lang === 'ar' ? 'صلاحيات مستودعات أنشاص 1–4' : 'Anshas 1–4 Warehouse Matrix' },
@@ -201,7 +201,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
             key={tb.id}
             type="button"
             onClick={() => setTab(tb.id as typeof tab)}
-            className={`px-3 py-1.5 text-xs font-medium rounded ${tab === tb.id ? 'bg-[#2563EB] text-white' : 'bg-[#F7F8FA] text-[#172033]'}`}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors ${tab === tb.id ? 'bg-[#0F172A] text-white' : 'bg-[#F8FAFC] text-[#0F172A] hover:bg-[#F1F5F9]'}`}
           >
             {tb.label}
           </button>
@@ -209,67 +209,69 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
       </div>
 
       {tab === 'users' && (
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-          <table className="w-full text-xs">
-            <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
-              <tr>
-                <th className="px-4 py-2.5 text-start font-semibold">User / Email</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Department</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Role</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Default Warehouse</th>
-                <th className="px-4 py-2.5 text-start font-semibold">Password Status</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
-                <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E5E7EB]">
-              {users.map((u) => (
-                <tr key={String(u.id)} className="hover:bg-[#F7F8FA]">
-                  <td className="px-4 py-2.5">
-                    <div className="font-medium text-[#172033]">{lang === 'ar' ? String(u.name_ar) : String(u.name)}</div>
-                    <div className="font-mono text-[11px] text-[#64748B]">{String(u.email)}</div>
-                  </td>
-                  <td className="px-4 py-2.5">{String(u.department_name)}</td>
-                  <td className="px-4 py-2.5 font-medium">{String(u.role_name)}</td>
-                  <td className="px-4 py-2.5 font-mono text-[#64748B]">{String(u.default_warehouse_id || 'WH-ANS1')}</td>
-                  <td className="px-4 py-2.5">
-                    <StatusIndicator status={Number(u.has_password) === 1 ? 'Configured' : 'Pending Setup'} />
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <StatusIndicator status={Number(u.is_active) === 1 ? 'Active' : 'Inactive'} />
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPwdTarget(u);
-                        setPwdVal('');
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded hover:bg-[#FFFFFF]"
-                    >
-                      <KeyRound className="w-3 h-3 text-[#2563EB]" />
-                      <span>{lang === 'ar' ? 'تعيين كلمة المرور' : 'Set Password'}</span>
-                    </button>
-                  </td>
+        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+          <div className="overflow-x-auto w-full">
+            <table className="w-full text-xs">
+              <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
+                <tr>
+                  <th className="px-4 py-2.5 text-start font-semibold">User / Email</th>
+                  <th className="px-4 py-2.5 text-start font-semibold">Department</th>
+                  <th className="px-4 py-2.5 text-start font-semibold">Role</th>
+                  <th className="px-4 py-2.5 text-start font-semibold">Default Warehouse</th>
+                  <th className="px-4 py-2.5 text-start font-semibold">Password Status</th>
+                  <th className="px-4 py-2.5 text-start font-semibold">{t.status}</th>
+                  <th className="px-4 py-2.5 text-start font-semibold">{t.actions}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {users.map((u) => (
+                  <tr key={String(u.id)} className="hover:bg-[#F8FAFC]">
+                    <td className="px-4 py-2.5">
+                      <div className="font-medium text-[#0F172A]">{lang === 'ar' ? String(u.name_ar) : String(u.name)}</div>
+                      <div className="font-mono text-[11px] text-[#64748B]">{String(u.email)}</div>
+                    </td>
+                    <td className="px-4 py-2.5">{String(u.department_name)}</td>
+                    <td className="px-4 py-2.5 font-medium">{String(u.role_name)}</td>
+                    <td className="px-4 py-2.5 font-mono text-[#64748B]">{String(u.default_warehouse_id || 'WH-ANS1')}</td>
+                    <td className="px-4 py-2.5">
+                      <StatusIndicator status={Number(u.has_password) === 1 ? 'Configured' : 'Pending Setup'} />
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <StatusIndicator status={Number(u.is_active) === 1 ? 'Active' : 'Inactive'} />
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPwdTarget(u);
+                          setPwdVal('');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded-lg hover:bg-[#F8FAFC]"
+                      >
+                        <KeyRound className="w-3 h-3 text-[#2563EB]" />
+                        <span>{lang === 'ar' ? 'تعيين كلمة المرور' : 'Set Password'}</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
       {tab === 'warehouses' && (
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-4 space-y-4 text-xs">
+        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-4 space-y-4 text-xs shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E5E7EB]">
             <div className="flex items-center gap-2">
               <Building2 className="w-4 h-4 text-[#2563EB]" />
-              <span className="font-semibold text-[#172033]">
+              <span className="font-semibold text-[#0F172A]">
                 {lang === 'ar' ? 'تحديد صلاحيات المستخدم لكل مستودع (أنشاص 1–4):' : 'Select User to Configure Anshas 1–4 Access:'}
               </span>
               <select
                 value={selectedWhUserId}
                 onChange={(e) => handleSelectWhUser(e.target.value)}
-                className="px-3 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF] font-medium"
+                className="px-3 py-1.5 border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] font-medium"
               >
                 {whUsers.map((wu) => (
                   <option key={wu.id} value={wu.id}>
@@ -281,16 +283,16 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
             <button
               type="button"
               onClick={handleSaveWhPermissions}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#2563EB] text-white font-medium hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0F172A] text-white font-medium hover:bg-[#1E293B]"
             >
               <Save className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'حفظ صلاحيات المستودعات' : 'Save Warehouse Permissions'}</span>
             </button>
           </div>
 
-          <div className="overflow-x-auto border border-[#E5E7EB] rounded">
+          <div className="overflow-x-auto border border-[#E5E7EB] rounded-lg">
             <table className="w-full text-xs">
-              <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+              <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
                 <tr>
                   <th className="px-4 py-2.5 text-start font-semibold">Warehouse</th>
                   <th className="px-4 py-2.5 text-center font-semibold">Can View</th>
@@ -327,8 +329,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
                   };
 
                   return (
-                    <tr key={w.id} className="hover:bg-[#F7F8FA]">
-                      <td className="px-4 py-2.5 font-semibold text-[#172033]">
+                    <tr key={w.id} className="hover:bg-[#F8FAFC]">
+                      <td className="px-4 py-2.5 font-semibold text-[#0F172A]">
                         {lang === 'ar' ? w.name_ar : w.name} <span className="font-mono text-[#64748B]">({w.code})</span>
                       </td>
                       {(['canView', 'canPick', 'canPack', 'canManageStock', 'canSupervise'] as Array<keyof WhPermCell>).map((fld) => (
@@ -349,14 +351,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
       )}
 
       {tab === 'matrix' && (
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
           <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center gap-2 text-xs text-[#64748B]">
             <Shield className="w-4 h-4 text-[#2563EB]" />
             <span>Warehouse, Packing, and Shipping roles strictly exclude financial permissions (finance.read, finance.write, reports.finance).</span>
           </div>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto w-full">
             <table className="w-full text-xs">
-              <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+              <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
                 <tr>
                   <th className="px-4 py-2.5 text-start font-semibold">Role</th>
                   <th className="px-4 py-2.5 text-start font-semibold">Department</th>
@@ -367,8 +369,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
                 {rolesData.roles.map((r) => {
                   const granted = rolesData.rolePermissions.filter((rp) => rp.role_id === r.id).map((rp) => rp.permission_code);
                   return (
-                    <tr key={String(r.id)}>
-                      <td className="px-4 py-2.5 font-semibold">{String(r.name)}</td>
+                    <tr key={String(r.id)} className="hover:bg-[#F8FAFC]">
+                      <td className="px-4 py-2.5 font-semibold text-[#0F172A]">{String(r.name)}</td>
                       <td className="px-4 py-2.5">{String(r.department_name)}</td>
                       <td className="px-4 py-2.5 font-mono text-[11px] text-[#64748B]">{granted.join(', ')}</td>
                     </tr>
@@ -381,10 +383,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
       )}
 
       {tab === 'audit' && (
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
-          <div className="overflow-x-auto">
+        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden shadow-xs">
+          <div className="overflow-x-auto w-full">
             <table className="w-full text-xs">
-              <thead className="bg-[#F7F8FA] text-[#64748B] border-b border-[#E5E7EB]">
+              <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E5E7EB]">
                 <tr>
                   <th className="px-4 py-2.5 text-start font-semibold">Timestamp</th>
                   <th className="px-4 py-2.5 text-start font-semibold">Module / Action</th>
@@ -395,7 +397,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ lang }) => {
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
                 {auditLogs.map((l) => (
-                  <tr key={String(l.id)} className="hover:bg-[#F7F8FA]">
+                  <tr key={String(l.id)} className="hover:bg-[#F8FAFC]">
                     <td className="px-4 py-2 tabular-nums text-[#64748B]">{String(l.timestamp)}</td>
                     <td className="px-4 py-2 font-mono">{String(l.module)} · {String(l.action)}</td>
                     <td className="px-4 py-2 font-mono text-[#2563EB]">{String(l.entity_ref)}</td>
