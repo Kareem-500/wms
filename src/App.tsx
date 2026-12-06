@@ -34,7 +34,7 @@ import { SettingsView } from './components/admin/SettingsView';
 export default function App() {
   const [lang, setLang] = useState<Language>('en');
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [authStatus, setAuthStatus] = useState<{ requiresAdminSetup: boolean; adminEmail: string } | null>(null);
+  const [authStatus, setAuthStatus] = useState<{ requiresAdminSetup: boolean; adminEmail: string; backendOffline?: boolean } | null>(null);
   const [activeModule, setActiveModule] = useState<NavModule>('invoices_all');
   const [activeWarehouseId, setActiveWarehouseId] = useState('');
   const [warehouses, setWarehouses] = useState<Array<{ id: string; code: string; name: string; name_ar: string }>>([]);
@@ -50,9 +50,9 @@ export default function App() {
   const checkStatus = async () => {
     try {
       const st = await apiRequest<{ requiresAdminSetup: boolean; adminEmail: string }>('/auth/status');
-      setAuthStatus(st);
+      setAuthStatus({ ...st, backendOffline: false });
     } catch {
-      setAuthStatus({ requiresAdminSetup: false, adminEmail: 'admin@apt-corp.com' });
+      setAuthStatus({ requiresAdminSetup: false, adminEmail: 'admin@apt-corp.com', backendOffline: true });
     }
   };
 
@@ -101,6 +101,7 @@ export default function App() {
       <LoginView
         requiresAdminSetup={authStatus.requiresAdminSetup}
         adminEmail={authStatus.adminEmail}
+        backendOffline={Boolean(authStatus.backendOffline)}
         lang={lang}
         onToggleLang={() => setLang((l) => (l === 'en' ? 'ar' : 'en'))}
         onAuthenticated={(u) => {

@@ -1188,7 +1188,7 @@ homeAndSalesRouter.post('/orders/:id/cancel', requireAuth, requirePermission('or
 homeAndSalesRouter.get('/saved-filters', requireAuth, (req: AuthedRequest, res) => {
   const page = String(req.query.page || '');
   const filters = db
-    .prepare('SELECT * FROM saved_filters WHERE user_id = ? AND (? = "" OR page = ?) ORDER BY created_at DESC')
+    .prepare("SELECT * FROM saved_filters WHERE user_id = ? AND (? = '' OR page = ?) ORDER BY created_at DESC")
     .all(req.user!.id, page, page);
   res.json({ filters });
 });

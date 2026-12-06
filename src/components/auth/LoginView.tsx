@@ -7,6 +7,7 @@ import { AuthUser, Language } from '../../types';
 interface LoginViewProps {
   requiresAdminSetup: boolean;
   adminEmail: string;
+  backendOffline?: boolean;
   lang: Language;
   onToggleLang: () => void;
   onAuthenticated: (user: AuthUser) => void;
@@ -15,6 +16,7 @@ interface LoginViewProps {
 export const LoginView: React.FC<LoginViewProps> = ({
   requiresAdminSetup,
   adminEmail,
+  backendOffline = false,
   lang,
   onToggleLang,
   onAuthenticated,
@@ -73,17 +75,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#F7F8FA] flex flex-col justify-center items-center p-4">
-      <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-sm overflow-hidden">
+    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#F4F6F9] flex flex-col justify-center items-center p-4">
+      <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl shadow-xs overflow-hidden">
         <div className="px-6 py-5 border-b border-[#E5E7EB] flex items-center justify-between">
           <div>
-            <div className="text-base font-bold tracking-tight text-[#172033]">APT ERP + WMS</div>
+            <div className="text-base font-bold tracking-tight text-[#0F172A]">APT ERP + WMS</div>
             <div className="text-xs text-[#64748B] mt-0.5">{t.companyName}</div>
           </div>
           <button
             type="button"
             onClick={onToggleLang}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[#E5E7EB] rounded bg-[#FFFFFF] text-[#172033] hover:bg-[#F7F8FA]"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
           >
             <Globe className="w-3.5 h-3.5 text-[#64748B]" />
             <span>{lang === 'en' ? 'العربية' : 'English'}</span>
@@ -98,7 +100,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <Lock className="w-5 h-5 text-[#2563EB] shrink-0 mt-0.5" />
             )}
             <div>
-              <h1 className="text-sm font-semibold text-[#172033]">
+              <h1 className="text-sm font-semibold text-[#0F172A]">
                 {requiresAdminSetup ? t.bootstrapTitle : t.loginTitle}
               </h1>
               <p className="text-xs text-[#64748B] mt-1">
@@ -113,14 +115,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
           </div>
 
+          {backendOffline && (
+            <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-800">
+              {lang === 'ar'
+                ? 'الخادم الخلفي (Express + SQLite) غير متصل في هذه الاستضافة الساكنة. لتشغيل النظام بالكامل محلياً قم بتشغيل: npm install && npm start'
+                : 'Backend API server (Express + SQLite) is unreachable on static hosting. Run `npm install && npm start` on a Node.js host to enable live login & database operations.'}
+            </div>
+          )}
+
           {error && (
-            <div className="p-3 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">
+            <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">
               {error}
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-[#172033] mb-1.5">{t.email}</label>
+            <label className="block text-xs font-medium text-[#0F172A] mb-1.5">{t.email}</label>
             <input
               type="email"
               required
@@ -128,12 +138,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="admin@apt-corp.com"
-              className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded bg-[#FFFFFF] text-[#172033] focus:outline-none focus:border-[#2563EB] disabled:bg-[#F7F8FA]"
+              className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] focus:outline-none focus:border-[#2563EB] disabled:bg-[#F8FAFC]"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#172033] mb-1.5">{t.password}</label>
+            <label className="block text-xs font-medium text-[#0F172A] mb-1.5">{t.password}</label>
             <input
               type="password"
               required
@@ -141,13 +151,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded bg-[#FFFFFF] text-[#172033] focus:outline-none focus:border-[#2563EB]"
+              className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
             />
           </div>
 
           {requiresAdminSetup && (
             <div>
-              <label className="block text-xs font-medium text-[#172033] mb-1.5">{t.confirmPassword}</label>
+              <label className="block text-xs font-medium text-[#0F172A] mb-1.5">{t.confirmPassword}</label>
               <input
                 type="password"
                 required
@@ -155,7 +165,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded bg-[#FFFFFF] text-[#172033] focus:outline-none focus:border-[#2563EB]"
+                className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
               />
             </div>
           )}
@@ -163,13 +173,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 rounded bg-[#2563EB] hover:bg-blue-700 text-white text-sm font-medium transition-colors disabled:opacity-50"
+            className="w-full py-2.5 px-4 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-medium transition-colors disabled:opacity-50"
           >
             {loading ? t.loading : requiresAdminSetup ? t.activateAdmin : t.signIn}
           </button>
         </form>
 
-        <div className="px-6 py-3 border-t border-[#E5E7EB] bg-[#F7F8FA] text-[11px] text-[#64748B] flex items-center justify-between">
+        <div className="px-6 py-3 border-t border-[#E5E7EB] bg-[#F8FAFC] text-[11px] text-[#64748B] flex items-center justify-between">
           <span>{t.oneSource}</span>
         </div>
       </div>
