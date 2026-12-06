@@ -10,10 +10,14 @@ function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '').replace(/\/api(\/v1)?$/i, '');
 }
 
+function isValidHttpUrl(raw: string): boolean {
+  return /^https?:\/\/[^/\s]+/i.test(raw.trim());
+}
+
 function resolveInitialApiBase(): string {
   if (typeof window !== 'undefined') {
     const paramUrl = new URLSearchParams(window.location.search).get('api');
-    if (paramUrl && /^https?:\/\//i.test(paramUrl.trim())) {
+    if (paramUrl && isValidHttpUrl(paramUrl)) {
       const cleaned = normalizeBaseUrl(paramUrl);
       try {
         window.sessionStorage.setItem('apt_api_base_url', cleaned);
@@ -24,15 +28,18 @@ function resolveInitialApiBase(): string {
     }
     try {
       const stored = window.sessionStorage.getItem('apt_api_base_url');
-      if (stored && /^https?:\/\//i.test(stored.trim())) {
+      if (stored && isValidHttpUrl(stored)) {
         return normalizeBaseUrl(stored);
+      }
+      if (stored) {
+        window.sessionStorage.removeItem('apt_api_base_url');
       }
     } catch {
       // ignore
     }
   }
   const envBase = (import.meta.env?.VITE_API_BASE_URL as string | undefined) || '';
-  return envBase ? normalizeBaseUrl(envBase) : '';
+  return isValidHttpUrl(envBase) ? normalizeBaseUrl(envBase) : '';
 }
 
 let apiBaseUrl: string = resolveInitialApiBase();
@@ -51,7 +58,8 @@ export function getApiBaseUrl(): string {
 }
 
 export function setApiBaseUrl(url: string): void {
-  const cleaned = url.trim() ? normalizeBaseUrl(url) : '';
+  const trimmed = url.trim();
+  const cleaned = trimmed && isValidHttpUrl(trimmed) ? normalizeBaseUrl(trimmed) : '';
   apiBaseUrl = cleaned;
   embeddedMode = false;
   if (typeof window !== 'undefined') {
@@ -142,9 +150,12 @@ export async function apiRequest<T = unknown>(
   }
 
   const contentType = res.headers.get('content-type') || '';
-  if (!apiBaseUrl && !contentType.includes('application/json')) {
-    embeddedMode = true;
-    return runEmbedded<T>(path, method, headers, options.body);
+  if (!contentType.includes('application/json')) {
+    if (!apiBaseUrl) {
+      embeddedMode = true;
+      return runEmbedded<T>(path, method, headers, options.body);
+    }
+    throw new ApiError(res.status || 502, 'Remote API server did not return a JSON response.');
   }
 
   if (res.status === 401 && path !== '/auth/login' && path !== '/auth/bootstrap-admin') {

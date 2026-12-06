@@ -73,8 +73,13 @@ async function ensureEmbeddedBackend(): Promise<BrowserRouter[]> {
   bootPromise = (async () => {
     ensureBrowserPolyfills();
 
+    const wasmUrl =
+      typeof import.meta !== 'undefined' && import.meta.url && import.meta.url.includes('/assets/')
+        ? new URL('../sql-wasm.wasm', import.meta.url).href
+        : './sql-wasm.wasm';
+
     const SQL = await initSqlJs({
-      locateFile: () => './sql-wasm.wasm',
+      locateFile: () => wasmUrl,
     });
 
     const savedBytes = await readSnapshotFromIdb();

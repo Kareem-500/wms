@@ -9,7 +9,6 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss()],
     define: {
       'process.env.APT_ADMIN_PASSCODE': JSON.stringify(''),
-      'process.cwd': '(() => "/")',
     },
     resolve: {
       alias: {
