@@ -508,18 +508,20 @@ authRouter.post('/admin/restore', requireAuth, requirePermission('admin.users'),
   const orderedTables = [
     'departments', 'roles', 'permissions', 'role_permissions', 'system_settings',
     'working_day_settings', 'holidays', 'customers', 'suppliers', 'product_categories', 'products', 'product_barcodes',
-    'warehouses', 'warehouse_users', 'warehouse_locations', 'inventory', 'inventory_transactions',
-    'inventory_reservations', 'inventory_blocks', 'sales_orders', 'sales_order_lines',
+    'item_batches', 'warehouses', 'warehouse_users', 'warehouse_locations', 'inventory', 'inventory_transactions',
+    'inventory_reservations', 'inventory_blocks', 'cycle_count_tasks', 'sales_orders', 'sales_order_lines',
     'order_status_history', 'operations_reviews', 'allocations', 'picking_orders',
     'picking_lines', 'picking_sessions', 'picking_transactions', 'picking_assignment_history',
     'scan_events', 'packing_orders', 'cartons', 'carton_items',
     'shipping_orders', 'shipment_events', 'delivery_confirmations', 'invoices',
     'returns', 'return_lines', 'transfers', 'transfer_lines', 'purchase_orders',
-    'purchase_order_lines', 'print_jobs', 'accounts', 'journal_entries', 'journal_entry_lines',
+    'purchase_order_lines', 'vendor_invoices', 'print_jobs', 'accounts', 'journal_entries', 'journal_entry_lines',
   ];
 
   const restoredCounts: Record<string, number> = {};
   db.exec('PRAGMA foreign_keys = OFF');
+  db.exec('DROP TRIGGER IF EXISTS trg_immutable_ledger_update');
+  db.exec('DROP TRIGGER IF EXISTS trg_immutable_ledger_delete');
   try {
     withTransaction(() => {
       for (let i = orderedTables.length - 1; i >= 0; i--) {
@@ -544,6 +546,18 @@ authRouter.post('/admin/restore', requireAuth, requirePermission('admin.users'),
       }
     });
   } finally {
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_immutable_ledger_update
+      BEFORE UPDATE ON inventory_transactions
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory_ledger is append-only; post a compensating transaction instead.');
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_immutable_ledger_delete
+      BEFORE DELETE ON inventory_transactions
+      BEGIN
+        SELECT RAISE(ABORT, 'inventory_ledger is append-only; post a compensating transaction instead.');
+      END;
+    `);
     db.exec('PRAGMA foreign_keys = ON');
   }
 

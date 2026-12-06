@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { db, nextSequenceCode, withTransaction } from '../db';
 import { AuthedRequest, logAudit, requireAuth, requirePermission } from '../auth';
-import { canViewFinancialAmounts, canViewFinanceReports, redactFinancialsForUser } from '../rbac';
+import { canViewFinancialAmounts, canViewFinanceReports, hasPermission, redactFinancialsForUser } from '../rbac';
 import { validateAndTransitionOrder } from '../stateMachine';
 
 export const logisticsFinanceRouter = Router();
@@ -564,16 +564,20 @@ logisticsFinanceRouter.post('/purchasing/:id/receive', requireAuth, requirePermi
     if (po.status === 'Received') return { ok: false as const, code: 422, error: 'PO already received.' };
 
     const lines = db.prepare('SELECT * FROM purchase_order_lines WHERE purchase_order_id = ?').all(po.id) as Array<Record<string, any>>;
-    const destLoc = db.prepare('SELECT id FROM warehouse_locations WHERE warehouse_id = ? AND is_blocked = 0 LIMIT 1').get(po.warehouse_id) as
-      | { id: string }
-      | undefined;
+    const destLoc = db
+      .prepare('SELECT id FROM warehouse_locations WHERE warehouse_id = ? AND is_blocked = 0 AND is_frozen = 0 ORDER BY CASE location_type WHEN \'RECEIVING\' THEN 0 ELSE 1 END LIMIT 1')
+      .get(po.warehouse_id) as { id: string } | undefined;
     if (!destLoc) return { ok: false as const, code: 422, error: 'No active bin location found in destination warehouse.' };
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const txGroupId = `TXG-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const grnRef = `GRN-${String(po.po_number).replace('PO-', '')}`;
+    let totalReceivedAmt = 0;
 
     for (const l of lines) {
       const qtyToReceive = Number(l.ordered_qty) - Number(l.received_qty);
       if (qtyToReceive <= 0) continue;
+      totalReceivedAmt += qtyToReceive * Number(l.unit_cost || 0);
 
       const inv = db.prepare('SELECT id FROM inventory WHERE product_id = ? AND warehouse_id = ? AND location_id = ?').get(l.product_id, po.warehouse_id, destLoc.id) as
         | { id: string }
@@ -581,21 +585,50 @@ logisticsFinanceRouter.post('/purchasing/:id/receive', requireAuth, requirePermi
       if (inv) {
         db.prepare('UPDATE inventory SET physical_qty = physical_qty + ?, last_updated = ? WHERE id = ?').run(qtyToReceive, now, inv.id);
       } else {
-        db.prepare('INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)')
-          .run(`BAL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, l.product_id, po.warehouse_id, destLoc.id, qtyToReceive, now);
+        db.prepare('INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated, batch_id) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)')
+          .run(`BAL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, l.product_id, po.warehouse_id, destLoc.id, qtyToReceive, now, `BAT-${l.product_id}-A`);
       }
       db.prepare('UPDATE purchase_order_lines SET received_qty = ordered_qty WHERE id = ?').run(l.id);
 
       const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
       db.prepare(
-        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'GOODS_RECEIPT', 'GRN', ?, ?, ?, ?)`
-      ).run(`TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, txNum, now, l.product_id, l.item_code, po.warehouse_id, destLoc.id, qtyToReceive, l.unit_cost, po.po_number, req.user!.id, req.user!.name, `GRN putaway for ${po.po_number}`);
+        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, tx_group_id, direction, batch_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'GOODS_RECEIPT', 'GRN', ?, ?, ?, ?, ?, 'IN', ?)`
+      ).run(`TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, txNum, now, l.product_id, l.item_code, po.warehouse_id, destLoc.id, qtyToReceive, l.unit_cost, grnRef, req.user!.id, req.user!.name, `GRN putaway for ${po.po_number}`, txGroupId, `BAT-${l.product_id}-A`);
     }
 
     db.prepare("UPDATE purchase_orders SET status = 'Received', received_by = ?, received_at = ? WHERE id = ?").run(req.user!.name, now, po.id);
-    logAudit(req.user!, 'Purchasing', 'RECEIVE_GRN', 'PurchaseOrder', String(po.id), String(po.po_number), `Goods received into ${po.warehouse_id}`, req.ip);
-    return { ok: true as const };
+
+    // Post Double-Entry GL (DR 1300 Inventory Asset / CR 2010 AP Clearing)
+    const roundedAmt = Math.round(totalReceivedAmt * 100) / 100;
+    if (roundedAmt > 0) {
+      const jeId = `JE-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      const jeNum = nextSequenceCode('journal_entries', 'entry_number', 'JE-2026-', 4);
+      db.prepare(
+        `INSERT INTO journal_entries (id, entry_number, date, ref_type, ref_number, status, description, total_debit, total_credit, posted_by)
+         VALUES (?, ?, ?, 'GoodsReceipt', ?, 'POSTED', ?, ?, ?, ?)`
+      ).run(jeId, jeNum, now.slice(0, 10), grnRef, `GRN Inventory recognition for ${po.po_number}`, roundedAmt, roundedAmt, req.user!.name);
+
+      const insJEL = db.prepare('INSERT INTO journal_entry_lines (id, journal_entry_id, account_code, account_name, debit, credit, memo) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      insJEL.run(`JEL-${Date.now()}-1`, jeId, '1300', 'Inventory Asset Ledger', roundedAmt, 0, grnRef);
+      insJEL.run(`JEL-${Date.now()}-2`, jeId, '2010', 'Accounts Payable (Trade Creditors)', 0, roundedAmt, grnRef);
+      db.prepare("UPDATE accounts SET balance = balance + ? WHERE code = '1300'").run(roundedAmt);
+      db.prepare("UPDATE accounts SET balance = balance + ? WHERE code = '2010'").run(roundedAmt);
+    }
+
+    // Reconcile any existing vendor_invoices linked to this PO
+    const existingVIs = db.prepare('SELECT * FROM vendor_invoices WHERE purchase_order_id = ?').all(po.id) as Array<Record<string, any>>;
+    for (const vi of existingVIs) {
+      const newGrnAmt = Number(po.total_amount || roundedAmt);
+      const variance = Math.round((Number(vi.invoice_amount) - newGrnAmt) * 100) / 100;
+      const absVar = Math.abs(variance);
+      const matchStatus = absVar <= 0.01 ? 'MATCHED' : absVar <= Math.max(50, newGrnAmt * 0.02) ? 'WITHIN_TOLERANCE' : 'VARIANCE_HOLD';
+      db.prepare('UPDATE vendor_invoices SET grn_ref = ?, grn_amount = ?, variance_amount = ?, match_status = ? WHERE id = ?')
+        .run(grnRef, newGrnAmt, variance, matchStatus, vi.id);
+    }
+
+    logAudit(req.user!, 'Purchasing', 'RECEIVE_GRN', 'PurchaseOrder', String(po.id), String(po.po_number), `Goods received into ${po.warehouse_id} (${grnRef})`, req.ip);
+    return { ok: true as const, grnRef };
   });
 
   if (!out.ok) {
@@ -603,6 +636,107 @@ logisticsFinanceRouter.post('/purchasing/:id/receive', requireAuth, requirePermi
     return;
   }
   res.json(out);
+});
+
+// --- 3-WAY MATCH (PO / GRN / VENDOR INVOICE) ---
+logisticsFinanceRouter.get('/purchasing/three-way-match', requireAuth, (req: AuthedRequest, res) => {
+  const matches = db
+    .prepare(
+      `SELECT vi.*, s.name AS supplier_name, s.name_ar AS supplier_name_ar, po.status AS po_status, po.warehouse_id
+       FROM vendor_invoices vi
+       JOIN suppliers s ON s.id = vi.supplier_id
+       JOIN purchase_orders po ON po.id = vi.purchase_order_id
+       ORDER BY vi.created_at DESC`
+    )
+    .all();
+  res.json(redactFinancialsForUser({ matches }, req.user!));
+});
+
+logisticsFinanceRouter.post('/purchasing/three-way-match', requireAuth, (req: AuthedRequest, res) => {
+  if (!hasPermission(req.user!, 'purchasing.execute') && !hasPermission(req.user!, 'finance.write')) {
+    res.status(403).json({ error: 'Permission denied: purchasing.execute or finance.write required.' });
+    return;
+  }
+
+  const { purchaseOrderId, invoiceNumber, invoiceAmount, approveWithinTolerance } = req.body || {};
+  const invAmt = Number(invoiceAmount);
+  if (!purchaseOrderId || Number.isNaN(invAmt) || invAmt <= 0) {
+    res.status(400).json({ error: 'purchaseOrderId and positive invoiceAmount are required.' });
+    return;
+  }
+
+  const out = withTransaction(() => {
+    const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(purchaseOrderId) as Record<string, any> | undefined;
+    if (!po) return { ok: false as const, code: 404, error: 'Purchase Order not found.' };
+
+    const lines = db.prepare('SELECT ordered_qty, received_qty, unit_cost FROM purchase_order_lines WHERE purchase_order_id = ?').all(po.id) as Array<{
+      ordered_qty: number;
+      received_qty: number;
+      unit_cost: number;
+    }>;
+    const grnAmount = Math.round(lines.reduce((s, l) => s + Number(l.received_qty || 0) * Number(l.unit_cost || 0), 0) * 100) / 100;
+    const poAmount = Math.round(Number(po.total_amount || 0) * 100) / 100;
+    const variance = Math.round((invAmt - grnAmount) * 100) / 100;
+    const absVar = Math.abs(variance);
+
+    let matchStatus = 'VARIANCE_HOLD';
+    if (grnAmount > 0 && absVar <= 0.01 && Math.abs(invAmt - poAmount) <= 0.01) {
+      matchStatus = 'MATCHED';
+    } else if (grnAmount > 0 && absVar <= Math.max(50, poAmount * 0.02)) {
+      matchStatus = 'WITHIN_TOLERANCE';
+    }
+
+    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const id = `VINV-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const invNo = String(invoiceNumber || '').trim() || nextSequenceCode('vendor_invoices', 'invoice_number', 'VINV-2026-', 4);
+    const grnRef = grnAmount > 0 ? `GRN-${String(po.po_number).replace('PO-', '')}` : 'GRN-PENDING';
+    const autoApproved = matchStatus === 'MATCHED' || (matchStatus === 'WITHIN_TOLERANCE' && approveWithinTolerance);
+
+    let glJournalId: string | null = null;
+    if (autoApproved && variance !== 0) {
+      glJournalId = `JE-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      const jeNum = nextSequenceCode('journal_entries', 'entry_number', 'JE-2026-', 4);
+      const absAmt = Math.abs(variance);
+      db.prepare(
+        `INSERT INTO journal_entries (id, entry_number, date, ref_type, ref_number, status, description, total_debit, total_credit, posted_by)
+         VALUES (?, ?, ?, 'VendorInvoiceMatch', ?, 'POSTED', ?, ?, ?, ?)`
+      ).run(glJournalId, jeNum, now.slice(0, 10), invNo, `3-Way Match tolerance adjustment for ${invNo} (${po.po_number})`, absAmt, absAmt, req.user!.name);
+
+      const insJEL = db.prepare('INSERT INTO journal_entry_lines (id, journal_entry_id, account_code, account_name, debit, credit, memo) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      if (variance > 0) {
+        insJEL.run(`JEL-${Date.now()}-1`, glJournalId, '5020', 'Inventory Shrinkage & Cycle Variance', absAmt, 0, invNo);
+        insJEL.run(`JEL-${Date.now()}-2`, glJournalId, '2010', 'Accounts Payable (Trade Creditors)', 0, absAmt, invNo);
+      } else {
+        insJEL.run(`JEL-${Date.now()}-1`, glJournalId, '2010', 'Accounts Payable (Trade Creditors)', absAmt, 0, invNo);
+        insJEL.run(`JEL-${Date.now()}-2`, glJournalId, '5020', 'Inventory Shrinkage & Cycle Variance', 0, absAmt, invNo);
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO vendor_invoices (id, invoice_number, purchase_order_id, po_number, grn_ref, supplier_id, po_amount, grn_amount, invoice_amount, variance_amount, match_status, gl_journal_id, created_by, created_at, approved_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, invNo, po.id, po.po_number, grnRef, po.supplier_id, poAmount, grnAmount, invAmt, variance, matchStatus, glJournalId, req.user!.name, now, autoApproved ? req.user!.name : null);
+
+    logAudit(req.user!, 'Purchasing', 'THREE_WAY_MATCH', 'VendorInvoice', id, invNo, `PO=${poAmount}, GRN=${grnAmount}, INV=${invAmt} -> ${matchStatus}`, req.ip);
+    return { ok: true as const, id, invoiceNumber: invNo, matchStatus, varianceAmount: variance };
+  });
+
+  if (!out.ok) {
+    res.status(out.code).json({ error: out.error });
+    return;
+  }
+  res.status(201).json(redactFinancialsForUser(out, req.user!));
+});
+
+logisticsFinanceRouter.post('/purchasing/three-way-match/:id/approve', requireAuth, requirePermission('finance.write'), (req: AuthedRequest, res) => {
+  const vi = db.prepare('SELECT * FROM vendor_invoices WHERE id = ?').get(req.params.id) as Record<string, any> | undefined;
+  if (!vi) {
+    res.status(404).json({ error: 'Vendor invoice not found.' });
+    return;
+  }
+  db.prepare("UPDATE vendor_invoices SET match_status = 'APPROVED_OVERRIDE', approved_by = ? WHERE id = ?").run(req.user!.name, vi.id);
+  logAudit(req.user!, 'Finance', 'APPROVE_3WAY_VARIANCE', 'VendorInvoice', String(vi.id), String(vi.invoice_number), `Approved variance ${vi.variance_amount} for payment`, req.ip);
+  res.json({ ok: true, matchStatus: 'APPROVED_OVERRIDE' });
 });
 
 // --- FINANCE & ACCOUNTING ---

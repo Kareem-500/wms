@@ -331,19 +331,97 @@ operationsAndWmsRouter.get('/inventory', requireAuth, requirePermission('warehou
   const rows = db
     .prepare(
       `SELECT i.*, p.code AS item_code, p.search_name, p.name_ar, p.unit_of_measure, p.standard_cost, p.reorder_point,
-              pb.barcode, w.name AS warehouse_name, wl.code AS location_code, wl.zone, wl.is_blocked AS location_blocked,
-              (i.physical_qty - i.reserved_qty - i.blocked_qty - i.damaged_qty) AS available_qty
+              p.tracking_mode, p.inventory_account_code, p.cogs_account_code,
+              pb.barcode, w.name AS warehouse_name, wl.code AS location_code, wl.zone,
+              wl.location_type, wl.velocity_class, wl.is_frozen, wl.is_blocked AS location_blocked,
+              ib.batch_code, ib.expiry_date,
+              i.physical_qty AS on_hand_qty,
+              i.reserved_qty AS allocated_qty,
+              (i.blocked_qty + i.damaged_qty) AS quarantine_qty,
+              (i.physical_qty - i.reserved_qty - i.blocked_qty - i.damaged_qty) AS available_qty,
+              (i.physical_qty - i.reserved_qty - i.blocked_qty - i.damaged_qty) AS atp_qty,
+              (i.physical_qty * p.standard_cost) AS stock_valuation
        FROM inventory i
        JOIN products p ON p.id = i.product_id
        LEFT JOIN product_barcodes pb ON pb.product_id = p.id AND pb.is_primary = 1
        JOIN warehouses w ON w.id = i.warehouse_id
        JOIN warehouse_locations wl ON wl.id = i.location_id
+       LEFT JOIN item_batches ib ON ib.id = i.batch_id
        WHERE ${clauses.join(' AND ')}
-       ORDER BY p.code, w.id`
+       ORDER BY p.code, CASE WHEN ib.expiry_date IS NULL THEN 1 ELSE 0 END, ib.expiry_date ASC, w.id`
     )
     .all(...args);
 
   res.json(redactFinancialsForUser({ inventory: rows }, req.user!));
+});
+
+operationsAndWmsRouter.get('/inventory/:productId/ledger', requireAuth, requirePermission('warehouse.read'), (req: AuthedRequest, res) => {
+  const productId = String(req.params.productId);
+  const warehouseId = String(req.query.warehouseId || '');
+  const product = db
+    .prepare(
+      `SELECT p.*, pb.barcode
+       FROM products p
+       LEFT JOIN product_barcodes pb ON pb.product_id = p.id AND pb.is_primary = 1
+       WHERE p.id = ? OR p.code = ? LIMIT 1`
+    )
+    .get(productId, productId) as Record<string, any> | undefined;
+  if (!product) {
+    res.status(404).json({ error: 'Product not found.' });
+    return;
+  }
+
+  const clauses = ['it.product_id = ?'];
+  const args: SQLInputValue[] = [String(product.id)];
+  if (warehouseId && warehouseId !== 'ALL') {
+    if (!canAccessWarehouse(req.user!, warehouseId, 'view')) {
+      res.status(403).json({ error: `Access denied for warehouse ${warehouseId}.` });
+      return;
+    }
+    clauses.push('it.warehouse_id = ?');
+    args.push(warehouseId);
+  }
+
+  const ledger = db
+    .prepare(
+      `SELECT it.*, wl_src.code AS source_bin_code, wl_dst.code AS dest_bin_code, ib.batch_code, ib.expiry_date
+       FROM inventory_transactions it
+       LEFT JOIN warehouse_locations wl_src ON wl_src.id = it.source_location_id
+       LEFT JOIN warehouse_locations wl_dst ON wl_dst.id = it.destination_location_id
+       LEFT JOIN item_batches ib ON ib.id = it.batch_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY it.timestamp DESC, it.id DESC LIMIT 60`
+    )
+    .all(...args) as Array<Record<string, any>>;
+
+  const refs = Array.from(new Set(ledger.map((l) => String(l.ref_doc_number || '')).filter(Boolean)));
+  let journalEntries: Array<Record<string, any>> = [];
+  if (refs.length > 0) {
+    journalEntries = db
+      .prepare(
+        `SELECT * FROM journal_entries WHERE ref_number IN (${refs.map(() => '?').join(',')}) ORDER BY date DESC, id DESC LIMIT 30`
+      )
+      .all(...refs) as Array<Record<string, any>>;
+    for (const je of journalEntries) {
+      je.lines = db.prepare('SELECT * FROM journal_entry_lines WHERE journal_entry_id = ?').all(je.id);
+    }
+  }
+
+  const batches = db
+    .prepare(
+      `SELECT ib.*, i.warehouse_id, wl.code AS location_code, wl.location_type, wl.is_frozen,
+              i.physical_qty AS on_hand_qty, i.reserved_qty AS allocated_qty,
+              (i.blocked_qty + i.damaged_qty) AS quarantine_qty,
+              (i.physical_qty - i.reserved_qty - i.blocked_qty - i.damaged_qty) AS atp_qty
+       FROM item_batches ib
+       LEFT JOIN inventory i ON i.batch_id = ib.id
+       LEFT JOIN warehouse_locations wl ON wl.id = i.location_id
+       WHERE ib.product_id = ?
+       ORDER BY CASE WHEN ib.expiry_date IS NULL THEN 1 ELSE 0 END, ib.expiry_date ASC`
+    )
+    .all(product.id);
+
+  res.json(redactFinancialsForUser({ product, ledger, journalEntries, batches }, req.user!));
 });
 
 operationsAndWmsRouter.get('/inventory/transactions', requireAuth, requirePermission('warehouse.read'), (req: AuthedRequest, res) => {
@@ -357,7 +435,7 @@ operationsAndWmsRouter.get('/inventory/transactions', requireAuth, requirePermis
 });
 
 operationsAndWmsRouter.post('/inventory/adjust', requireAuth, requirePermission('warehouse.write'), (req: AuthedRequest, res) => {
-  const { productId, warehouseId, locationId, quantityDelta, reason } = req.body || {};
+  const { productId, warehouseId, locationId, quantityDelta, reason, idempotencyKey } = req.body || {};
   const delta = parseInt(String(quantityDelta || 0), 10);
   if (!productId || !warehouseId || !locationId || delta === 0 || !String(reason || '').trim()) {
     res.status(400).json({ error: 'Product, warehouse, location, non-zero delta, and reason are required.' });
@@ -368,9 +446,19 @@ operationsAndWmsRouter.post('/inventory/adjust', requireAuth, requirePermission(
     return;
   }
 
+  if (idempotencyKey) {
+    const existing = db
+      .prepare('SELECT tx_number FROM inventory_transactions WHERE idempotency_key = ? LIMIT 1')
+      .get(String(idempotencyKey)) as { tx_number: string } | undefined;
+    if (existing) {
+      res.json({ ok: true, txNumber: existing.tx_number, idempotentReplay: true });
+      return;
+    }
+  }
+
   const out = withTransaction(() => {
-    const prod = db.prepare('SELECT id, code, standard_cost FROM products WHERE id = ?').get(productId) as
-      | { id: string; code: string; standard_cost: number }
+    const prod = db.prepare('SELECT id, code, standard_cost, inventory_account_code FROM products WHERE id = ?').get(productId) as
+      | { id: string; code: string; standard_cost: number; inventory_account_code?: string }
       | undefined;
     if (!prod) return { ok: false as const, code: 404, error: 'Product not found' };
 
@@ -379,12 +467,13 @@ operationsAndWmsRouter.post('/inventory/adjust', requireAuth, requirePermission(
       .get(productId, warehouseId, locationId) as Record<string, any> | undefined;
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const txGroupId = `TXG-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     if (!inv) {
       if (delta < 0) return { ok: false as const, code: 422, error: 'Negative stock is not permitted.' };
       db.prepare(
-        `INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated)
-         VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)`
-      ).run(`BAL-${Date.now()}`, productId, warehouseId, locationId, delta, now);
+        `INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated, batch_id)
+         VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`
+      ).run(`BAL-${Date.now()}`, productId, warehouseId, locationId, delta, now, `BAT-${prod.id}-A`);
     } else {
       const nextPhys = Number(inv.physical_qty) + delta;
       if (nextPhys < Number(inv.reserved_qty) + Number(inv.blocked_qty)) {
@@ -393,10 +482,11 @@ operationsAndWmsRouter.post('/inventory/adjust', requireAuth, requirePermission(
       db.prepare('UPDATE inventory SET physical_qty = ?, last_updated = ? WHERE id = ?').run(nextPhys, now, inv.id);
     }
 
+    const adjRef = `ADJ-${Date.now().toString().slice(-4)}`;
     const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
     db.prepare(
-      `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOCK_ADJUSTMENT', 'ADJUSTMENT', ?, ?, ?, ?)`
+      `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, tx_group_id, idempotency_key, direction, batch_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOCK_ADJUSTMENT', 'ADJUSTMENT', ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       `TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       txNum,
@@ -408,11 +498,39 @@ operationsAndWmsRouter.post('/inventory/adjust', requireAuth, requirePermission(
       locationId,
       delta,
       prod.standard_cost,
-      `ADJ-${Date.now().toString().slice(-4)}`,
+      adjRef,
       req.user!.id,
       req.user!.name,
-      String(reason).trim()
+      String(reason).trim(),
+      txGroupId,
+      idempotencyKey ? String(idempotencyKey) : null,
+      delta > 0 ? 'IN' : 'OUT',
+      inv?.batch_id || `BAT-${prod.id}-A`
     );
+
+    const amt = Math.round(Math.abs(delta) * Number(prod.standard_cost || 0) * 100) / 100;
+    if (amt > 0) {
+      const jeId = `JE-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      const jeNum = nextSequenceCode('journal_entries', 'entry_number', 'JE-2026-', 4);
+      const invAcct = prod.inventory_account_code || '1300';
+      db.prepare(
+        `INSERT INTO journal_entries (id, entry_number, date, ref_type, ref_number, status, description, total_debit, total_credit, posted_by)
+         VALUES (?, ?, ?, 'InventoryAdjustment', ?, 'POSTED', ?, ?, ?, ?)`
+      ).run(jeId, jeNum, now.slice(0, 10), adjRef, `Stock adjustment (${delta} ${prod.code}): ${String(reason).trim()}`, amt, amt, req.user!.name);
+
+      const insJEL = db.prepare('INSERT INTO journal_entry_lines (id, journal_entry_id, account_code, account_name, debit, credit, memo) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      if (delta > 0) {
+        insJEL.run(`JEL-${Date.now()}-1`, jeId, invAcct, 'Inventory Asset Ledger', amt, 0, txNum);
+        insJEL.run(`JEL-${Date.now()}-2`, jeId, '5020', 'Inventory Shrinkage & Cycle Variance', 0, amt, txNum);
+        db.prepare(`UPDATE accounts SET balance = balance + ? WHERE code = ?`).run(amt, invAcct);
+        db.prepare(`UPDATE accounts SET balance = balance - ? WHERE code = '5020'`).run(amt);
+      } else {
+        insJEL.run(`JEL-${Date.now()}-1`, jeId, '5020', 'Inventory Shrinkage & Cycle Variance', amt, 0, txNum);
+        insJEL.run(`JEL-${Date.now()}-2`, jeId, invAcct, 'Inventory Asset Ledger', 0, amt, txNum);
+        db.prepare(`UPDATE accounts SET balance = balance + ? WHERE code = '5020'`).run(amt);
+        db.prepare(`UPDATE accounts SET balance = balance - ? WHERE code = ?`).run(amt, invAcct);
+      }
+    }
 
     logAudit(req.user!, 'Inventory', 'STOCK_ADJUSTMENT', 'Inventory', prod.id, txNum, `Adjusted ${delta} units: ${reason}`, req.ip);
     return { ok: true as const, txNumber: txNum };
@@ -450,10 +568,35 @@ operationsAndWmsRouter.post('/inventory/block', requireAuth, requirePermission('
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
     db.prepare('UPDATE inventory SET blocked_qty = blocked_qty + ?, last_updated = ? WHERE id = ?').run(qty, now, inv.id);
+    const blkId = `BLK-${Date.now()}`;
     db.prepare(
       `INSERT INTO inventory_blocks (id, product_id, warehouse_id, location_id, quantity, reason, blocked_by, blocked_at, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active')`
-    ).run(`BLK-${Date.now()}`, productId, warehouseId, locationId, qty, String(reason), req.user!.name, now);
+    ).run(blkId, productId, warehouseId, locationId, qty, String(reason), req.user!.name, now);
+
+    const prod = db.prepare('SELECT code, standard_cost FROM products WHERE id = ?').get(productId) as { code: string; standard_cost: number };
+    const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
+    db.prepare(
+      `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, tx_group_id, direction, batch_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUARANTINE_BLOCK', 'QUARANTINE', ?, ?, ?, ?, ?, 'QUARANTINE', ?)`
+    ).run(
+      `TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      txNum,
+      now,
+      productId,
+      prod?.code || String(productId),
+      warehouseId,
+      locationId,
+      locationId,
+      qty,
+      prod?.standard_cost || 0,
+      blkId,
+      req.user!.id,
+      req.user!.name,
+      String(reason),
+      `TXG-${Date.now()}`,
+      inv.batch_id || null
+    );
 
     logAudit(req.user!, 'Inventory', 'BLOCK_STOCK', 'Inventory', String(inv.id), String(productId), `Blocked ${qty} units: ${reason}`, req.ip);
     return { ok: true as const };
@@ -764,14 +907,16 @@ operationsAndWmsRouter.patch('/locations/:id/block', requireAuth, requirePermiss
     res.status(403).json({ error: `Permission denied to modify location in ${loc.warehouse_id}.` });
     return;
   }
-  const { isBlocked, blockReason } = req.body || {};
-  db.prepare('UPDATE warehouse_locations SET is_blocked = ?, block_reason = ? WHERE id = ?').run(
-    isBlocked ? 1 : 0,
-    isBlocked ? String(blockReason || 'Maintenance hold') : null,
+  const { isBlocked, isFrozen, blockReason } = req.body || {};
+  const locked = Boolean(isBlocked !== undefined ? isBlocked : isFrozen);
+  db.prepare('UPDATE warehouse_locations SET is_blocked = ?, is_frozen = ?, block_reason = ? WHERE id = ?').run(
+    locked ? 1 : 0,
+    locked ? 1 : 0,
+    locked ? String(blockReason || 'Maintenance / Cycle Hold') : null,
     req.params.id
   );
-  logAudit(req.user!, 'WMS', isBlocked ? 'BLOCK_LOCATION' : 'UNBLOCK_LOCATION', 'WarehouseLocation', String(req.params.id), String(req.params.id), String(blockReason || 'Updated bin lock'), req.ip);
-  res.json({ ok: true });
+  logAudit(req.user!, 'WMS', locked ? 'FREEZE_LOCATION' : 'UNFREEZE_LOCATION', 'WarehouseLocation', String(req.params.id), String(req.params.id), String(blockReason || 'Updated bin lock'), req.ip);
+  res.json({ ok: true, isBlocked: locked, isFrozen: locked });
 });
 
 // --- TRANSFERS ---
@@ -2018,4 +2163,646 @@ operationsAndWmsRouter.post('/packing/:orderId/complete', requireAuth, requirePe
     return;
   }
   res.json(out);
+});
+
+// --- FEFO ALLOCATION ENGINE (SKIP FROZEN / BLOCKED BINS) ---
+operationsAndWmsRouter.post('/wms/allocate-fefo', requireAuth, requirePermission('allocation.execute'), (req: AuthedRequest, res) => {
+  const { orderId, expectedVersion } = req.body || {};
+  if (!orderId) {
+    res.status(400).json({ error: 'orderId is required.' });
+    return;
+  }
+
+  const out = withTransaction(() => {
+    const order = db.prepare('SELECT * FROM sales_orders WHERE id = ? AND deleted_at IS NULL').get(orderId) as
+      | Record<string, any>
+      | undefined;
+    if (!order) return { ok: false as const, code: 404, error: 'Order not found' };
+    if (expectedVersion !== undefined && Number(order.version) !== Number(expectedVersion)) {
+      return { ok: false as const, code: 409, error: 'Concurrency conflict: order modified by another user.' };
+    }
+    if (!['Approved', 'On Hold', 'Allocated'].includes(String(order.status))) {
+      return { ok: false as const, code: 422, error: `Order must be Approved before FEFO Allocation (current: ${order.status}).` };
+    }
+
+    const lines = db.prepare('SELECT * FROM sales_order_lines WHERE sales_order_id = ?').all(orderId) as Array<Record<string, any>>;
+    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const shortages: string[] = [];
+    const plan: Array<{
+      line: Record<string, any>;
+      locationId: string;
+      locationCode: string;
+      batchId: string | null;
+      batchCode: string | null;
+      expiryDate: string | null;
+      qty: number;
+      unitCost: number;
+    }> = [];
+
+    for (const line of lines) {
+      let remaining = Number(line.ordered_qty) - Number(line.allocated_qty);
+      if (remaining <= 0) continue;
+
+      const prod = db.prepare('SELECT standard_cost FROM products WHERE id = ?').get(line.product_id) as { standard_cost: number };
+      const invRows = db
+        .prepare(
+          `SELECT i.*, wl.code AS loc_code, wl.location_type, ib.batch_code, ib.expiry_date
+           FROM inventory i
+           JOIN warehouse_locations wl ON wl.id = i.location_id
+           LEFT JOIN item_batches ib ON ib.id = i.batch_id
+           WHERE i.product_id = ? AND i.warehouse_id = ? AND wl.is_blocked = 0 AND wl.is_frozen = 0
+           ORDER BY CASE WHEN ib.expiry_date IS NULL THEN 1 ELSE 0 END ASC,
+                    ib.expiry_date ASC,
+                    CASE wl.location_type WHEN 'PICKING' THEN 1 WHEN 'STORAGE' THEN 2 ELSE 3 END ASC,
+                    (i.physical_qty - i.reserved_qty - i.blocked_qty - i.damaged_qty) DESC`
+        )
+        .all(line.product_id, line.warehouse_id) as Array<Record<string, any>>;
+
+      for (const inv of invRows) {
+        if (remaining <= 0) break;
+        const atp = Number(inv.physical_qty) - Number(inv.reserved_qty) - Number(inv.blocked_qty) - Number(inv.damaged_qty);
+        if (atp <= 0) continue;
+        const take = Math.min(remaining, atp);
+        plan.push({
+          line,
+          locationId: String(inv.location_id),
+          locationCode: String(inv.loc_code),
+          batchId: inv.batch_id ? String(inv.batch_id) : null,
+          batchCode: inv.batch_code ? String(inv.batch_code) : null,
+          expiryDate: inv.expiry_date ? String(inv.expiry_date) : null,
+          qty: take,
+          unitCost: prod?.standard_cost || 0,
+        });
+        remaining -= take;
+      }
+
+      if (remaining > 0) {
+        shortages.push(`${line.item_code} in ${line.warehouse_id}: short ${remaining} ATP units`);
+      }
+    }
+
+    if (shortages.length > 0) {
+      return { ok: false as const, code: 422, error: `Insufficient non-frozen ATP stock for FEFO allocation: ${shortages.join('; ')}` };
+    }
+
+    const txGroupId = `TXG-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    for (const step of plan) {
+      db.prepare('UPDATE inventory SET reserved_qty = reserved_qty + ?, last_updated = ? WHERE product_id = ? AND warehouse_id = ? AND location_id = ?')
+        .run(step.qty, now, step.line.product_id, step.line.warehouse_id, step.locationId);
+
+      db.prepare(
+        `INSERT INTO inventory_reservations (id, sales_order_id, sales_order_line_id, product_id, warehouse_id, location_id, quantity, status, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+      ).run(`RES-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, orderId, step.line.id, step.line.product_id, step.line.warehouse_id, step.locationId, step.qty, now, req.user!.name);
+
+      db.prepare(
+        `INSERT INTO allocations (id, sales_order_id, sales_order_line_id, product_id, warehouse_id, location_id, allocated_qty, shortage_qty, status, allocated_by, allocated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'Allocated', ?, ?)`
+      ).run(`ALC-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, orderId, step.line.id, step.line.product_id, step.line.warehouse_id, step.locationId, step.qty, req.user!.name, now);
+
+      const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
+      db.prepare(
+        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, tx_group_id, direction, batch_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ALLOCATION_RESERVE', 'SO', ?, ?, ?, ?, ?, 'ALLOCATE', ?)`
+      ).run(
+        `TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        txNum,
+        now,
+        step.line.product_id,
+        step.line.item_code,
+        step.line.warehouse_id,
+        step.locationId,
+        step.locationId,
+        step.qty,
+        step.unitCost,
+        String(order.order_number),
+        req.user!.id,
+        req.user!.name,
+        `FEFO Batch ${step.batchCode || 'DEFAULT'} reserved at ${step.locationCode}`,
+        txGroupId,
+        step.batchId
+      );
+
+      db.prepare("UPDATE sales_order_lines SET allocated_qty = allocated_qty + ?, line_status = 'Allocated' WHERE id = ?")
+        .run(step.qty, step.line.id);
+    }
+
+    let newVersion = Number(order.version);
+    if (order.status !== 'Allocated') {
+      const tr = validateAndTransitionOrder({
+        orderId,
+        toStatus: 'Allocated',
+        user: req.user!,
+        expectedVersion,
+        reason: 'FEFO batch-level inventory allocated across active bins',
+      });
+      if (!tr.ok) return tr;
+      newVersion = tr.newVersion;
+    }
+
+    logAudit(req.user!, 'Operations', 'FEFO_ALLOCATE', 'SalesOrder', orderId, String(order.order_number), `FEFO allocated ${plan.length} batch bins`, req.ip);
+    return {
+      ok: true as const,
+      newVersion,
+      allocatedSteps: plan.map((s) => ({
+        itemCode: s.line.item_code,
+        locationCode: s.locationCode,
+        batchCode: s.batchCode,
+        expiryDate: s.expiryDate,
+        qty: s.qty,
+      })),
+    };
+  });
+
+  if (!out.ok) {
+    res.status(out.code).json({ error: out.error });
+    return;
+  }
+  res.json(out);
+});
+
+// --- IDEMPOTENT 4-STEP FLOOR EXECUTION (SCAN BIN -> SCAN SKU -> QTY -> POST TO GL) ---
+operationsAndWmsRouter.post('/wms/floor-post', requireAuth, requirePermission('picking.execute'), (req: AuthedRequest, res) => {
+  const { binCode, skuOrBarcode, qty, txType, warehouseId, orderNumber, reason, idempotencyKey } = req.body || {};
+  const parsedQty = parseInt(String(qty || 0), 10);
+  if (!String(binCode || '').trim() || !String(skuOrBarcode || '').trim() || parsedQty <= 0) {
+    res.status(400).json({ error: 'Valid binCode, skuOrBarcode, and qty > 0 are required.' });
+    return;
+  }
+
+  if (idempotencyKey) {
+    const existing = db
+      .prepare('SELECT tx_number, ref_doc_number, quantity, warehouse_id FROM inventory_transactions WHERE idempotency_key = ? LIMIT 1')
+      .get(String(idempotencyKey)) as Record<string, any> | undefined;
+    if (existing) {
+      res.json({ ok: true, idempotentReplay: true, txNumber: existing.tx_number, refDocNumber: existing.ref_doc_number });
+      return;
+    }
+  }
+
+  const out = withTransaction(() => {
+    const cleanBin = String(binCode).trim();
+    const loc = db
+      .prepare('SELECT * FROM warehouse_locations WHERE UPPER(code) = UPPER(?) OR id = ? LIMIT 1')
+      .get(cleanBin, cleanBin) as Record<string, any> | undefined;
+    if (!loc) return { ok: false as const, code: 404, error: `Bin location "${cleanBin}" not found.` };
+    if (Number(loc.is_frozen) === 1 || Number(loc.is_blocked) === 1) {
+      return { ok: false as const, code: 422, error: `Bin ${loc.code} is currently FROZEN / BLOCKED (${loc.block_reason || 'Hold'}). Cannot transact.` };
+    }
+    if (warehouseId && String(warehouseId) !== String(loc.warehouse_id)) {
+      return { ok: false as const, code: 422, error: `Bin ${loc.code} belongs to ${loc.warehouse_id}, not ${warehouseId}.` };
+    }
+    if (!canAccessWarehouse(req.user!, String(loc.warehouse_id), 'pick')) {
+      return { ok: false as const, code: 403, error: `Access denied for floor execution in ${loc.warehouse_id}.` };
+    }
+
+    const cleanSku = String(skuOrBarcode).trim();
+    const prod = db
+      .prepare(
+        `SELECT p.*, pb.barcode
+         FROM products p LEFT JOIN product_barcodes pb ON pb.product_id = p.id
+         WHERE LOWER(p.code) = LOWER(?) OR pb.barcode = ? LIMIT 1`
+      )
+      .get(cleanSku, cleanSku) as Record<string, any> | undefined;
+    if (!prod) return { ok: false as const, code: 404, error: `SKU or barcode "${cleanSku}" not found in Item Master.` };
+
+    const inv = db
+      .prepare('SELECT * FROM inventory WHERE product_id = ? AND warehouse_id = ? AND location_id = ?')
+      .get(prod.id, loc.warehouse_id, loc.id) as Record<string, any> | undefined;
+
+    const mode = String(txType || 'PICK_ISSUE');
+    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const txGroupId = `TXG-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const refDoc = String(orderNumber || `FLR-${Date.now().toString().slice(-5)}`);
+    const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
+
+    let signedQty = parsedQty;
+    let direction: 'IN' | 'OUT' = 'IN';
+
+    if (mode === 'PUTAWAY' || mode === 'RECEIPT') {
+      if (inv) {
+        db.prepare('UPDATE inventory SET physical_qty = physical_qty + ?, last_updated = ? WHERE id = ?').run(parsedQty, now, inv.id);
+      } else {
+        db.prepare(
+          `INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated, batch_id)
+           VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`
+        ).run(`BAL-${Date.now()}`, prod.id, loc.warehouse_id, loc.id, parsedQty, now, `BAT-${prod.id}-A`);
+      }
+      signedQty = parsedQty;
+      direction = 'IN';
+    } else {
+      if (!inv || Number(inv.physical_qty) < parsedQty) {
+        return { ok: false as const, code: 422, error: `Insufficient physical stock for ${prod.code} in bin ${loc.code} (On-hand: ${inv?.physical_qty || 0}).` };
+      }
+      const nextPhys = Number(inv.physical_qty) - parsedQty;
+      db.prepare('UPDATE inventory SET physical_qty = ?, last_updated = ? WHERE id = ?').run(nextPhys, now, inv.id);
+      signedQty = -parsedQty;
+      direction = 'OUT';
+    }
+
+    db.prepare(
+      `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, tx_group_id, idempotency_key, direction, batch_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FLOOR_EXECUTION', ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      txNum,
+      now,
+      prod.id,
+      prod.code,
+      loc.warehouse_id,
+      loc.id,
+      loc.id,
+      signedQty,
+      prod.standard_cost,
+      refDoc,
+      req.user!.id,
+      req.user!.name,
+      String(reason || `4-Step Floor ${mode} at ${loc.code}`),
+      txGroupId,
+      idempotencyKey ? String(idempotencyKey) : null,
+      direction,
+      inv?.batch_id || `BAT-${prod.id}-A`
+    );
+
+    const jeId = `JE-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const jeNum = nextSequenceCode('journal_entries', 'entry_number', 'JE-2026-', 4);
+    const glAmount = Math.round(parsedQty * Number(prod.standard_cost || 0) * 100) / 100;
+    const invAcct = String(prod.inventory_account_code || '1300');
+    const cogsAcct = String(prod.cogs_account_code || '5010');
+
+    if (glAmount > 0) {
+      db.prepare(
+        `INSERT INTO journal_entries (id, entry_number, date, ref_type, ref_number, status, description, total_debit, total_credit, posted_by)
+         VALUES (?, ?, ?, 'FloorExecution', ?, 'POSTED', ?, ?, ?, ?)`
+      ).run(jeId, jeNum, now.slice(0, 10), refDoc, `Floor GL post ${mode} (${parsedQty} x ${prod.code}) @ ${loc.code}`, glAmount, glAmount, req.user!.name);
+
+      const insJEL = db.prepare('INSERT INTO journal_entry_lines (id, journal_entry_id, account_code, account_name, debit, credit, memo) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      if (direction === 'IN') {
+        insJEL.run(`JEL-${Date.now()}-1`, jeId, invAcct, 'Inventory Asset Ledger', glAmount, 0, txNum);
+        insJEL.run(`JEL-${Date.now()}-2`, jeId, '2010', 'Accounts Payable (Trade Creditors)', 0, glAmount, txNum);
+        db.prepare(`UPDATE accounts SET balance = balance + ? WHERE code = ?`).run(glAmount, invAcct);
+        db.prepare(`UPDATE accounts SET balance = balance + ? WHERE code = '2010'`).run(glAmount);
+      } else {
+        insJEL.run(`JEL-${Date.now()}-1`, jeId, cogsAcct, 'Cost of Goods Sold (COGS)', glAmount, 0, txNum);
+        insJEL.run(`JEL-${Date.now()}-2`, jeId, invAcct, 'Inventory Asset Ledger', 0, glAmount, txNum);
+        db.prepare(`UPDATE accounts SET balance = balance + ? WHERE code = ?`).run(glAmount, cogsAcct);
+        db.prepare(`UPDATE accounts SET balance = balance - ? WHERE code = ?`).run(glAmount, invAcct);
+      }
+    }
+
+    logAudit(req.user!, 'Warehouse', 'FLOOR_POST', 'InventoryTransaction', txGroupId, txNum, `Floor ${mode} ${parsedQty} ${prod.code} @ ${loc.code}`, req.ip);
+    return {
+      ok: true as const,
+      txNumber: txNum,
+      glEntryNumber: glAmount > 0 ? jeNum : null,
+      binCode: loc.code,
+      itemCode: prod.code,
+      direction,
+      qty: parsedQty,
+    };
+  });
+
+  if (!out.ok) {
+    res.status(out.code).json({ error: out.error });
+    return;
+  }
+  res.json(redactFinancialsForUser(out, req.user!));
+});
+
+// --- SHORT-PICK EXCEPTION HANDLING (FREEZE BIN + RELEASE ALLOCATION + TRIGGER CYCLE COUNT + REROUTE) ---
+operationsAndWmsRouter.post('/picking/:id/short-pick', requireAuth, requirePermission('picking.execute'), (req: AuthedRequest, res) => {
+  const { pickingLineId, reason } = req.body || {};
+  if (!pickingLineId || !String(reason || '').trim()) {
+    res.status(400).json({ error: 'pickingLineId and short-pick reason are required.' });
+    return;
+  }
+
+  const out = withTransaction(() => {
+    const pk = db.prepare('SELECT * FROM picking_orders WHERE id = ?').get(req.params.id) as Record<string, any> | undefined;
+    if (!pk) return { ok: false as const, code: 404, error: 'Picking order not found.' };
+    if (!canAccessWarehouse(req.user!, String(pk.warehouse_id), 'pick')) {
+      return { ok: false as const, code: 403, error: `Access denied for picking in ${pk.warehouse_id}.` };
+    }
+
+    const line = db
+      .prepare('SELECT * FROM picking_lines WHERE id = ? AND picking_order_id = ?')
+      .get(pickingLineId, pk.id) as Record<string, any> | undefined;
+    if (!line) return { ok: false as const, code: 404, error: 'Picking line not found.' };
+
+    const remainingQty = Math.max(0, Number(line.requested_qty) - Number(line.picked_qty || 0));
+    const frozenLoc = db
+      .prepare('SELECT * FROM warehouse_locations WHERE code = ? AND warehouse_id = ? LIMIT 1')
+      .get(line.location_code, pk.warehouse_id) as Record<string, any> | undefined;
+
+    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const txGroupId = `TXG-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    let cycleCountTaskNumber: string | null = null;
+
+    if (frozenLoc) {
+      db.prepare('UPDATE warehouse_locations SET is_frozen = 1, is_blocked = 1, block_reason = ? WHERE id = ?')
+        .run(`SHORT-PICK FREEZE (${pk.picking_number}): ${String(reason).trim()}`, frozenLoc.id);
+
+      const activeRes = db
+        .prepare("SELECT * FROM inventory_reservations WHERE sales_order_line_id = ? AND location_id = ? AND status = 'Active'")
+        .all(line.sales_order_line_id, frozenLoc.id) as Array<Record<string, any>>;
+      for (const r of activeRes) {
+        db.prepare('UPDATE inventory SET reserved_qty = MAX(0, reserved_qty - ?), last_updated = ? WHERE product_id = ? AND warehouse_id = ? AND location_id = ?')
+          .run(r.quantity, now, r.product_id, r.warehouse_id, r.location_id);
+        db.prepare("UPDATE inventory_reservations SET status = 'Released' WHERE id = ?").run(r.id);
+      }
+
+      const frozenInv = db
+        .prepare('SELECT physical_qty, batch_id FROM inventory WHERE product_id = ? AND warehouse_id = ? AND location_id = ?')
+        .get(line.product_id, pk.warehouse_id, frozenLoc.id) as { physical_qty: number; batch_id?: string | null } | undefined;
+      const prod = db.prepare('SELECT standard_cost FROM products WHERE id = ?').get(line.product_id) as { standard_cost: number };
+
+      const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
+      db.prepare(
+        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, tx_group_id, direction, batch_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SHORT_PICK_FREEZE', 'PICK', ?, ?, ?, ?, ?, 'FREEZE', ?)`
+      ).run(
+        `TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        txNum,
+        now,
+        line.product_id,
+        line.item_code,
+        pk.warehouse_id,
+        frozenLoc.id,
+        frozenLoc.id,
+        remainingQty,
+        prod?.standard_cost || 0,
+        String(pk.picking_number),
+        req.user!.id,
+        req.user!.name,
+        `Bin ${frozenLoc.code} frozen due to short-pick: ${String(reason).trim()}`,
+        txGroupId,
+        frozenInv?.batch_id || null
+      );
+
+      cycleCountTaskNumber = nextSequenceCode('cycle_count_tasks', 'task_number', 'CC-2026-', 4);
+      db.prepare(
+        `INSERT INTO cycle_count_tasks (id, task_number, warehouse_id, location_id, product_id, batch_id, book_qty, counted_qty, variance_qty, status, trigger_reason, assigned_to, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'OPEN', ?, ?, ?)`
+      ).run(
+        `CC-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        cycleCountTaskNumber,
+        pk.warehouse_id,
+        frozenLoc.id,
+        line.product_id,
+        frozenInv?.batch_id || null,
+        Number(frozenInv?.physical_qty || 0),
+        `SHORT_PICK_FREEZE (${pk.picking_number}): ${String(reason).trim()}`,
+        req.user!.name,
+        now
+      );
+    }
+
+    // Reroute remaining qty to alternate valid FEFO bin in same warehouse
+    const altBin = db
+      .prepare(
+        `SELECT i.*, wl.code AS loc_code, ib.batch_code, ib.expiry_date,
+                (i.physical_qty - i.reserved_qty - i.blocked_qty - i.damaged_qty) AS atp
+         FROM inventory i
+         JOIN warehouse_locations wl ON wl.id = i.location_id
+         LEFT JOIN item_batches ib ON ib.id = i.batch_id
+         WHERE i.product_id = ? AND i.warehouse_id = ?
+           AND wl.is_frozen = 0 AND wl.is_blocked = 0
+           ${frozenLoc ? 'AND wl.id != ?' : ''}
+           AND (i.physical_qty - i.reserved_qty - i.blocked_qty - i.damaged_qty) >= ?
+         ORDER BY CASE WHEN ib.expiry_date IS NULL THEN 1 ELSE 0 END ASC, ib.expiry_date ASC, atp DESC
+         LIMIT 1`
+      )
+      .get(...(frozenLoc ? [line.product_id, pk.warehouse_id, frozenLoc.id, Math.max(1, remainingQty)] : [line.product_id, pk.warehouse_id, Math.max(1, remainingQty)])) as
+      | Record<string, any>
+      | undefined;
+
+    let reroutedToBin: string | null = null;
+    let reroutedBatchCode: string | null = null;
+    if (altBin && remainingQty > 0) {
+      reroutedToBin = String(altBin.loc_code);
+      reroutedBatchCode = altBin.batch_code ? String(altBin.batch_code) : null;
+      db.prepare('UPDATE inventory SET reserved_qty = reserved_qty + ?, last_updated = ? WHERE id = ?')
+        .run(remainingQty, now, altBin.id);
+      db.prepare(
+        `INSERT INTO inventory_reservations (id, sales_order_id, sales_order_line_id, product_id, warehouse_id, location_id, quantity, status, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+      ).run(`RES-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, pk.sales_order_id, line.sales_order_line_id, line.product_id, pk.warehouse_id, altBin.location_id, remainingQty, now, req.user!.name);
+      db.prepare('UPDATE picking_lines SET location_code = ?, exception_reason = ? WHERE id = ?')
+        .run(reroutedToBin, `Rerouted from frozen bin ${line.location_code} -> ${reroutedToBin}`, line.id);
+    } else {
+      db.prepare('UPDATE picking_lines SET exception_qty = ?, exception_reason = ? WHERE id = ?')
+        .run(remainingQty, `Short-pick freeze on ${line.location_code}; no alternate bin with full ATP`, line.id);
+    }
+
+    logAudit(
+      req.user!,
+      'Picking',
+      'SHORT_PICK_FREEZE',
+      'PickingOrder',
+      String(pk.id),
+      String(pk.picking_number),
+      `Frozen ${line.location_code}, triggered ${cycleCountTaskNumber || 'audit'}, rerouted=${reroutedToBin || 'NONE'}`,
+      req.ip
+    );
+    return {
+      ok: true as const,
+      frozenLocationCode: frozenLoc?.code || line.location_code,
+      cycleCountTaskNumber,
+      reroutedToBin,
+      reroutedBatchCode,
+      remainingQty,
+    };
+  });
+
+  if (!out.ok) {
+    res.status(out.code).json({ error: out.error });
+    return;
+  }
+  res.json(out);
+});
+
+// --- BLIND CYCLE COUNT ENGINE ---
+operationsAndWmsRouter.get('/wms/cycle-counts', requireAuth, requirePermission('warehouse.read'), (req: AuthedRequest, res) => {
+  const warehouseId = String(req.query.warehouseId || '');
+  const clauses: string[] = ['1=1'];
+  const args: SQLInputValue[] = [];
+  if (warehouseId && warehouseId !== 'ALL') {
+    if (!canAccessWarehouse(req.user!, warehouseId, 'view')) {
+      res.status(403).json({ error: `Access denied for warehouse ${warehouseId}.` });
+      return;
+    }
+    clauses.push('cc.warehouse_id = ?');
+    args.push(warehouseId);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT cc.*, wl.code AS location_code, wl.location_type, wl.is_frozen,
+              p.code AS item_code, p.search_name, p.name_ar, ib.batch_code, ib.expiry_date
+       FROM cycle_count_tasks cc
+       JOIN warehouse_locations wl ON wl.id = cc.location_id
+       JOIN products p ON p.id = cc.product_id
+       LEFT JOIN item_batches ib ON ib.id = cc.batch_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY CASE WHEN cc.status = 'OPEN' THEN 0 ELSE 1 END, cc.created_at DESC`
+    )
+    .all(...args) as Array<Record<string, any>>;
+
+  // Blind Cycle Count enforcement: hide book_qty and variance_qty until counted!
+  const tasks = rows.map((r) => ({
+    ...r,
+    book_qty: r.status === 'OPEN' ? null : r.book_qty,
+    variance_qty: r.status === 'OPEN' ? null : r.variance_qty,
+    is_blind_masked: r.status === 'OPEN',
+  }));
+  res.json({ tasks });
+});
+
+operationsAndWmsRouter.post('/wms/cycle-counts', requireAuth, requirePermission('warehouse.write'), (req: AuthedRequest, res) => {
+  const { warehouseId, locationId, productId, triggerReason, assignedTo } = req.body || {};
+  if (!warehouseId || !locationId || !productId) {
+    res.status(400).json({ error: 'warehouseId, locationId, and productId are required.' });
+    return;
+  }
+  if (!canAccessWarehouse(req.user!, String(warehouseId), 'stock')) {
+    res.status(403).json({ error: `Permission denied inside warehouse ${warehouseId}.` });
+    return;
+  }
+
+  const inv = db
+    .prepare('SELECT physical_qty, batch_id FROM inventory WHERE warehouse_id = ? AND location_id = ? AND product_id = ?')
+    .get(warehouseId, locationId, productId) as { physical_qty: number; batch_id?: string | null } | undefined;
+  const id = `CC-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const taskNumber = nextSequenceCode('cycle_count_tasks', 'task_number', 'CC-2026-', 4);
+  const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+
+  db.prepare(
+    `INSERT INTO cycle_count_tasks (id, task_number, warehouse_id, location_id, product_id, batch_id, book_qty, counted_qty, variance_qty, status, trigger_reason, assigned_to, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'OPEN', ?, ?, ?)`
+  ).run(
+    id,
+    taskNumber,
+    warehouseId,
+    locationId,
+    productId,
+    inv?.batch_id || null,
+    Number(inv?.physical_qty || 0),
+    String(triggerReason || 'Supervisor Blind Audit'),
+    String(assignedTo || req.user!.name),
+    now
+  );
+
+  logAudit(req.user!, 'WMS', 'CREATE_CYCLE_COUNT', 'CycleCountTask', id, taskNumber, `Triggered blind cycle count at ${locationId}`, req.ip);
+  res.status(201).json({ id, taskNumber, status: 'OPEN' });
+});
+
+operationsAndWmsRouter.post('/wms/cycle-counts/:id/submit', requireAuth, requirePermission('warehouse.write'), (req: AuthedRequest, res) => {
+  const countedRaw = req.body?.countedQty;
+  const countedQty = parseInt(String(countedRaw ?? ''), 10);
+  if (Number.isNaN(countedQty) || countedQty < 0) {
+    res.status(400).json({ error: 'Valid non-negative countedQty is required.' });
+    return;
+  }
+
+  const out = withTransaction(() => {
+    const task = db.prepare('SELECT * FROM cycle_count_tasks WHERE id = ?').get(req.params.id) as Record<string, any> | undefined;
+    if (!task) return { ok: false as const, code: 404, error: 'Cycle count task not found.' };
+    if (task.status !== 'OPEN') return { ok: false as const, code: 422, error: `Cycle count ${task.task_number} is already ${task.status}.` };
+    if (!canAccessWarehouse(req.user!, String(task.warehouse_id), 'stock')) {
+      return { ok: false as const, code: 403, error: `Permission denied inside ${task.warehouse_id}.` };
+    }
+
+    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const inv = db
+      .prepare('SELECT * FROM inventory WHERE warehouse_id = ? AND location_id = ? AND product_id = ?')
+      .get(task.warehouse_id, task.location_id, task.product_id) as Record<string, any> | undefined;
+    const bookQty = inv ? Number(inv.physical_qty) : Number(task.book_qty || 0);
+    const variance = countedQty - bookQty;
+
+    db.prepare(
+      `UPDATE cycle_count_tasks SET book_qty = ?, counted_qty = ?, variance_qty = ?, status = 'COMPLETED', counted_by = ?, counted_at = ? WHERE id = ?`
+    ).run(bookQty, countedQty, variance, req.user!.name, now, task.id);
+
+    const prod = db.prepare('SELECT code, standard_cost, inventory_account_code FROM products WHERE id = ?').get(task.product_id) as {
+      code: string;
+      standard_cost: number;
+      inventory_account_code?: string;
+    };
+
+    let glEntryNumber: string | null = null;
+    if (variance !== 0) {
+      if (inv) {
+        db.prepare('UPDATE inventory SET physical_qty = ?, last_updated = ? WHERE id = ?').run(countedQty, now, inv.id);
+      } else if (countedQty > 0) {
+        db.prepare(
+          `INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated, batch_id)
+           VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`
+        ).run(`BAL-${Date.now()}`, task.product_id, task.warehouse_id, task.location_id, countedQty, now, task.batch_id || null);
+      }
+
+      const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
+      db.prepare(
+        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, tx_group_id, direction, batch_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CYCLE_ADJ', 'CYCLE_COUNT', ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        txNum,
+        now,
+        task.product_id,
+        prod?.code || String(task.product_id),
+        task.warehouse_id,
+        task.location_id,
+        task.location_id,
+        variance,
+        prod?.standard_cost || 0,
+        String(task.task_number),
+        req.user!.id,
+        req.user!.name,
+        `Blind Cycle Count variance (${bookQty} -> ${countedQty})`,
+        `TXG-${Date.now()}`,
+        variance > 0 ? 'IN' : 'OUT',
+        task.batch_id || null
+      );
+
+      const amt = Math.round(Math.abs(variance) * Number(prod?.standard_cost || 0) * 100) / 100;
+      if (amt > 0) {
+        const jeId = `JE-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+        glEntryNumber = nextSequenceCode('journal_entries', 'entry_number', 'JE-2026-', 4);
+        const invAcct = prod?.inventory_account_code || '1300';
+        db.prepare(
+          `INSERT INTO journal_entries (id, entry_number, date, ref_type, ref_number, status, description, total_debit, total_credit, posted_by)
+           VALUES (?, ?, ?, 'CycleCount', ?, 'POSTED', ?, ?, ?, ?)`
+        ).run(jeId, glEntryNumber, now.slice(0, 10), task.task_number, `Cycle count variance for ${task.task_number} (${variance} units)`, amt, amt, req.user!.name);
+
+        const insJEL = db.prepare('INSERT INTO journal_entry_lines (id, journal_entry_id, account_code, account_name, debit, credit, memo) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        if (variance > 0) {
+          insJEL.run(`JEL-${Date.now()}-1`, jeId, invAcct, 'Inventory Asset Ledger', amt, 0, String(task.task_number));
+          insJEL.run(`JEL-${Date.now()}-2`, jeId, '5020', 'Inventory Shrinkage & Cycle Variance', 0, amt, String(task.task_number));
+          db.prepare(`UPDATE accounts SET balance = balance + ? WHERE code = ?`).run(amt, invAcct);
+          db.prepare(`UPDATE accounts SET balance = balance - ? WHERE code = '5020'`).run(amt);
+        } else {
+          insJEL.run(`JEL-${Date.now()}-1`, jeId, '5020', 'Inventory Shrinkage & Cycle Variance', amt, 0, String(task.task_number));
+          insJEL.run(`JEL-${Date.now()}-2`, jeId, invAcct, 'Inventory Asset Ledger', 0, amt, String(task.task_number));
+          db.prepare(`UPDATE accounts SET balance = balance + ? WHERE code = '5020'`).run(amt);
+          db.prepare(`UPDATE accounts SET balance = balance - ? WHERE code = ?`).run(amt, invAcct);
+        }
+      }
+    }
+
+    logAudit(req.user!, 'WMS', 'SUBMIT_CYCLE_COUNT', 'CycleCountTask', String(task.id), String(task.task_number), `Counted=${countedQty}, Book=${bookQty}, Var=${variance}`, req.ip);
+    return {
+      ok: true as const,
+      taskNumber: task.task_number,
+      bookQty,
+      countedQty,
+      varianceQty: variance,
+      glEntryNumber,
+    };
+  });
+
+  if (!out.ok) {
+    res.status(out.code).json({ error: out.error });
+    return;
+  }
+  res.json(redactFinancialsForUser(out, req.user!));
 });

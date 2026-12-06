@@ -28,10 +28,12 @@ import {
   Users,
   Wallet,
   Warehouse,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
+import { flushOfflineQueue, subscribeOfflineQueue } from '../../services/offlineQueue';
 import { AuthUser, Language, NavModule } from '../../types';
 
 interface TopbarProps {
@@ -84,6 +86,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [pwdMsg, setPwdMsg] = useState('');
+  const [offlineState, setOfflineState] = useState<{ count: number; online: boolean }>({ count: 0, online: true });
 
   const notifRef = useRef<HTMLDivElement | null>(null);
   const profileRef = useRef<HTMLDivElement | null>(null);
@@ -176,6 +179,12 @@ export const Topbar: React.FC<TopbarProps> = ({
   useEffect(() => {
     loadNotifications();
   }, [user.id]);
+
+  useEffect(() => {
+    return subscribeOfflineQueue((st) => {
+      setOfflineState({ count: st.count, online: st.online });
+    });
+  }, []);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -318,6 +327,26 @@ export const Topbar: React.FC<TopbarProps> = ({
                 ))}
               </select>
             </div>
+
+            {(!offlineState.online || offlineState.count > 0) && (
+              <button
+                type="button"
+                onClick={() => void flushOfflineQueue()}
+                className="inline-flex items-center gap-1.5 px-2.5 h-9 text-xs font-semibold rounded-lg border border-[#FDE68A] bg-[#FEF3C7] text-[#92400E] hover:bg-amber-100 transition-colors"
+                title={lang === 'ar' ? 'مزامنة العمليات المحفوظة محلياً' : 'Sync offline queued operations'}
+              >
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                <span className="tabular-nums">
+                  {!offlineState.online
+                    ? lang === 'ar'
+                      ? `غير متصل (${offlineState.count})`
+                      : `Offline (${offlineState.count})`
+                    : lang === 'ar'
+                    ? `مزامنة (${offlineState.count})`
+                    : `Sync Queue (${offlineState.count})`}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

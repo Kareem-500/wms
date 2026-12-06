@@ -212,6 +212,13 @@ const FINANCIAL_KEYS = new Set([
   'total_debit',
   'total_credit',
   'inventoryValue',
+  'inventory_value',
+  'stock_valuation',
+  'stockValuation',
+  'po_amount',
+  'grn_amount',
+  'invoice_amount',
+  'variance_amount',
 ]);
 
 /**

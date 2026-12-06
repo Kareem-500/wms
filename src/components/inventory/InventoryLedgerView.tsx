@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Lock, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronUp, Lock, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
@@ -11,6 +11,13 @@ interface InventoryLedgerViewProps {
   user: AuthUser;
   lang: Language;
   activeWarehouseId: string;
+}
+
+interface LedgerDrawerData {
+  product: Record<string, unknown>;
+  ledger: Array<Record<string, unknown>>;
+  journalEntries: Array<Record<string, unknown>>;
+  batches: Array<Record<string, unknown>>;
 }
 
 export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, lang, activeWarehouseId }) => {
@@ -25,6 +32,11 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  // Slide-over Ledger & GL Drawer
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [drawerData, setDrawerData] = useState<LedgerDrawerData | null>(null);
 
   // Adjust / Block Modal
   const [modalMode, setModalMode] = useState<'adjust' | 'block' | null>(null);
@@ -58,17 +70,32 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
     load();
   }, [activeWarehouseId, search, txPage]);
 
+  const openLedgerDrawer = async (productId: string) => {
+    setDrawerOpen(true);
+    setDrawerLoading(true);
+    setDrawerData(null);
+    try {
+      const qs = activeWarehouseId ? `?warehouseId=${encodeURIComponent(activeWarehouseId)}` : '';
+      const res = await apiRequest<LedgerDrawerData>(`/inventory/${encodeURIComponent(productId)}/ledger${qs}`);
+      setDrawerData(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load product ledger');
+    } finally {
+      setDrawerLoading(false);
+    }
+  };
+
   const kpis = useMemo(() => {
-    const physical = inventory.reduce((s, r) => s + Number(r.physical_qty || 0), 0);
-    const reserved = inventory.reduce((s, r) => s + Number(r.reserved_qty || 0), 0);
-    const blocked = inventory.reduce((s, r) => s + Number(r.blocked_qty || 0), 0);
-    const available = inventory.reduce((s, r) => s + Number(r.available_qty || 0), 0);
+    const onHand = inventory.reduce((s, r) => s + Number(r.on_hand_qty ?? r.physical_qty ?? 0), 0);
+    const allocated = inventory.reduce((s, r) => s + Number(r.allocated_qty ?? r.reserved_qty ?? 0), 0);
+    const quarantine = inventory.reduce((s, r) => s + Number(r.quarantine_qty ?? r.blocked_qty ?? 0), 0);
+    const atp = inventory.reduce((s, r) => s + Number(r.atp_qty ?? r.available_qty ?? 0), 0);
     return {
       bins: inventory.length,
-      physical,
-      reserved,
-      blocked,
-      available,
+      onHand,
+      allocated,
+      quarantine,
+      atp,
     };
   }, [inventory]);
 
@@ -90,6 +117,7 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
             locationId: selectedRow.location_id,
             quantityDelta: qtyInput,
             reason: reasonInput.trim(),
+            idempotencyKey: `ADJ-${selectedRow.id}-${Date.now()}`,
           },
         });
       } else if (modalMode === 'block') {
@@ -114,11 +142,11 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
 
   return (
     <div className="space-y-4 w-full">
-      {/* Header Row Matching Screenshot */}
+      {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-4">
           <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.navInventory}</h1>
-          <div className="inline-flex border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] p-0.5">
+          <div className="inline-flex border border-[#E2E8F0] rounded-lg bg-[#FFFFFF] p-0.5">
             <button
               type="button"
               onClick={() => setTab('balances')}
@@ -126,7 +154,7 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                 tab === 'balances' ? 'bg-[#0F172A] text-white' : 'text-[#64748B] hover:text-[#0F172A]'
               }`}
             >
-              {lang === 'ar' ? 'أرصدة المواقع' : 'Stock Balances'}
+              {lang === 'ar' ? 'أرصدة المواقع والـ ATP' : 'Stock Balances & ATP'}
             </button>
             <button
               type="button"
@@ -135,7 +163,7 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                 tab === 'ledger' ? 'bg-[#0F172A] text-white' : 'text-[#64748B] hover:text-[#0F172A]'
               }`}
             >
-              {lang === 'ar' ? 'دفتر حركات المخزون' : 'Immutable Ledger'}
+              {lang === 'ar' ? 'دفتر حركات المخزون غير القابل للتعديل' : 'Immutable Ledger'}
             </button>
           </div>
         </div>
@@ -144,7 +172,7 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
           <button
             type="button"
             onClick={() => setShowFilters((v) => !v)}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-[#475569]" />
             <span>{t.filterBy}</span>
@@ -153,7 +181,7 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
           <button
             type="button"
             onClick={load}
-            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
+            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-[#475569] ${loading ? 'animate-spin' : ''}`} />
             <span>{t.refresh}</span>
@@ -177,34 +205,34 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
         </div>
       </div>
 
-      {/* 5-Column Divided KPI Strip Matching Reference Screenshot */}
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x rtl:divide-x-reverse divide-[#E5E7EB]">
+      {/* 5-Column Divided KPI Strip */}
+      <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl overflow-hidden grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x rtl:divide-x-reverse divide-[#E2E8F0]">
         <div className="px-5 py-3.5">
-          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'مواقع الأصناف' : 'Total Stock Lines'}</div>
+          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'خطوط التخزين' : 'Total Bin Lines'}</div>
           <div className="text-xl font-bold text-[#0F172A] mt-1 tabular-nums">{kpis.bins}</div>
         </div>
         <div className="px-5 py-3.5">
-          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'الرصيد الفعلي' : 'Physical Units'}</div>
-          <div className="text-xl font-bold text-[#0F172A] mt-1 tabular-nums">{kpis.physical.toLocaleString('en-US')}</div>
+          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'الرصيد الفعلي' : 'On-Hand Qty'}</div>
+          <div className="text-xl font-bold text-[#0F172A] mt-1 tabular-nums">{kpis.onHand.toLocaleString('en-US')}</div>
         </div>
         <div className="px-5 py-3.5">
-          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'المحجوز للطلبات' : 'Reserved Units'}</div>
-          <div className="text-xl font-bold text-[#2563EB] mt-1 tabular-nums">{kpis.reserved.toLocaleString('en-US')}</div>
+          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'المحجوز للطلبات' : 'Allocated Qty'}</div>
+          <div className="text-xl font-bold text-[#334155] mt-1 tabular-nums">{kpis.allocated.toLocaleString('en-US')}</div>
         </div>
         <div className="px-5 py-3.5">
-          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'المحظور / المعلق' : 'Blocked Units'}</div>
-          <div className="text-xl font-bold text-[#D97706] mt-1 tabular-nums">{kpis.blocked.toLocaleString('en-US')}</div>
+          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'حجر / تالف' : 'Quarantine Qty'}</div>
+          <div className="text-xl font-bold text-[#92400E] mt-1 tabular-nums">{kpis.quarantine.toLocaleString('en-US')}</div>
         </div>
         <div className="px-5 py-3.5">
-          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'المتاح للتخصيص' : 'Available Stock'}</div>
-          <div className="text-xl font-bold text-[#16A34A] mt-1 tabular-nums">{kpis.available.toLocaleString('en-US')}</div>
+          <div className="text-[11px] font-medium text-[#64748B]">{lang === 'ar' ? 'المتاح للتعهد (ATP)' : 'Available-to-Promise (ATP)'}</div>
+          <div className="text-xl font-bold text-[#166534] mt-1 tabular-nums">{kpis.atp.toLocaleString('en-US')}</div>
         </div>
       </div>
 
-      {error && <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
+      {error && <div className="p-3 rounded-lg border border-[#FECACA] bg-[#FEE2E2] text-xs text-[#991B1B]">{error}</div>}
 
       {showFilters && (
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
           <div className="relative w-full sm:w-80">
             <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute start-3 top-2.5" />
             <input
@@ -212,39 +240,40 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={lang === 'ar' ? 'بحث بكود الصنف، الباركود، أو موقع التخزين...' : 'Search SKU, item name, barcode, or bin...'}
-              className="w-full h-9 ps-9 pe-3 text-xs bg-[#F4F6F9] border border-transparent rounded-lg focus:outline-none focus:bg-[#FFFFFF] focus:border-[#CBD5E1]"
+              className="w-full h-9 ps-9 pe-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:outline-none focus:bg-[#FFFFFF] focus:border-[#94A3B8]"
             />
           </div>
           <span className="text-xs text-[#64748B] tabular-nums">
-            {lang === 'ar' ? `${inventory.length} سجل مخزني` : `${inventory.length} location balances`}
+            {lang === 'ar' ? `${inventory.length} سجل مخزني · اضغط على أي صف لعرض دفتر القيود` : `${inventory.length} location balances · Click Ledger to inspect paired GL entries`}
           </span>
         </div>
       )}
 
       {tab === 'balances' ? (
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl overflow-hidden w-full">
           <div className="overflow-x-auto w-full">
             <table className="w-full text-xs text-start">
-              <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
+              <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E2E8F0]">
                 <tr>
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.itemCode}</th>
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.itemName}</th>
-                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.warehouse} / Bin</th>
-                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'فعلي' : 'Physical'}</th>
-                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'محجوز' : 'Reserved'}</th>
-                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'مقيد' : 'Blocked'}</th>
-                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'متاح' : 'Available'}</th>
-                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
-                  <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'التكلفة' : 'Unit Cost'}</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">Warehouse / Bin</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">FEFO Batch / Exp</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">On-Hand</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">Allocated</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">Quarantine</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">ATP</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">Valuation</th>
                   <th className="px-4 py-3 text-end font-semibold text-[11px]">{t.actions}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-[#E2E8F0]">
                 {inventory.map((row) => {
                   const rowId = String(row.id);
                   const expanded = expandedIds.includes(rowId);
-                  const avail = Number(row.available_qty || 0);
-                  const stockState = avail <= 0 ? 'Out of Stock' : Number(row.blocked_qty || 0) > 0 ? 'Warning' : 'In Stock';
+                  const atp = Number(row.atp_qty ?? row.available_qty ?? 0);
+                  const frozen = Number(row.is_frozen) === 1 || Number(row.location_blocked) === 1;
+                  const quar = Number(row.quarantine_qty ?? row.blocked_qty ?? 0);
 
                   return (
                     <React.Fragment key={rowId}>
@@ -252,21 +281,57 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                         <td className="px-4 py-3 font-mono font-semibold text-[#0F172A]">{String(row.item_code)}</td>
                         <td className="px-4 py-3">
                           <div className="font-medium text-[#0F172A]">{lang === 'ar' ? String(row.name_ar) : String(row.search_name)}</div>
-                          <div className="text-[11px] text-[#94A3B8] font-mono">
-                            SKU: {String(row.item_code)} · {String(row.location_code)}
+                          <div className="text-[11px] text-[#64748B] font-mono">
+                            {String(row.tracking_mode || 'FEFO')} · GL {String(row.inventory_account_code || '1300')}
                           </div>
                         </td>
-                        <td className="px-4 py-3 font-mono text-[#475569]">
-                          {String(row.warehouse_id)} · {String(row.location_code)}
+                        <td className="px-4 py-3 font-mono text-[#334155]">
+                          <div>{String(row.warehouse_id)} · {String(row.location_code)}</div>
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F1F5F9] border border-[#E2E8F0] text-[#475569]">
+                              {String(row.location_type || 'PICKING')}
+                            </span>
+                            {frozen && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#FEE2E2] border border-[#FECACA] text-[#991B1B] font-semibold">
+                                FROZEN
+                              </span>
+                            )}
+                          </div>
                         </td>
-                        <td className="px-4 py-3 tabular-nums font-medium">{String(row.physical_qty)}</td>
-                        <td className="px-4 py-3 tabular-nums text-[#2563EB] font-medium">{String(row.reserved_qty)}</td>
-                        <td className="px-4 py-3 tabular-nums text-[#D97706] font-medium">{String(row.blocked_qty)}</td>
-                        <td className="px-4 py-3 tabular-nums font-bold text-[#16A34A]">{String(row.available_qty)}</td>
-                        <td className="px-4 py-3"><StatusIndicator status={stockState} /></td>
-                        <td className="px-4 py-3"><FinancialCell value={row.standard_cost} canView={canViewFinance} /></td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-[#334155]">
+                          <div>{row.batch_code ? String(row.batch_code) : '—'}</div>
+                          <div className="text-[#64748B] tabular-nums">{row.expiry_date ? String(row.expiry_date) : 'No Expiry'}</div>
+                        </td>
+                        <td className="px-4 py-3 tabular-nums font-semibold text-[#0F172A]">{String(row.on_hand_qty ?? row.physical_qty)}</td>
+                        <td className="px-4 py-3 tabular-nums font-medium text-[#334155]">{String(row.allocated_qty ?? row.reserved_qty)}</td>
+                        <td className="px-4 py-3 tabular-nums font-medium text-[#92400E]">{quar}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded border text-xs font-bold tabular-nums ${
+                              atp <= 0
+                                ? 'bg-[#FEE2E2] border-[#FECACA] text-[#991B1B]'
+                                : frozen
+                                ? 'bg-[#FEF3C7] border-[#FDE68A] text-[#92400E]'
+                                : 'bg-[#DCFCE7] border-[#BBF7D0] text-[#166534]'
+                            }`}
+                          >
+                            {atp}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <FinancialCell value={row.stock_valuation} canView={canViewFinance} />
+                        </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openLedgerDrawer(String(row.product_id))}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E2E8F0] rounded-md bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] font-medium"
+                              title={lang === 'ar' ? 'دفتر القيود' : 'Open Ledger Drawer'}
+                            >
+                              <BookOpen className="w-3 h-3 text-[#475569]" />
+                              <span>{lang === 'ar' ? 'الدفتر' : 'Ledger'}</span>
+                            </button>
                             {user.permissions.includes('warehouse.write') && (
                               <>
                                 <button
@@ -277,7 +342,7 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                                     setQtyInput(5);
                                     setReasonInput('');
                                   }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC]"
+                                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#E2E8F0] rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC]"
                                 >
                                   <Plus className="w-3 h-3" />
                                   <span>{lang === 'ar' ? 'تسوية' : 'Adjust'}</span>
@@ -290,10 +355,10 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                                     setQtyInput(1);
                                     setReasonInput('');
                                   }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded-md bg-[#FFFFFF] hover:bg-amber-50 text-[#D97706]"
+                                  className="inline-flex items-center gap-1 px-2 py-1 border border-[#FDE68A] rounded-md bg-[#FEF3C7] text-[#92400E]"
                                 >
                                   <Lock className="w-3 h-3" />
-                                  <span>{lang === 'ar' ? 'حظر' : 'Block'}</span>
+                                  <span>{lang === 'ar' ? 'حجر' : 'Quarantine'}</span>
                                 </button>
                               </>
                             )}
@@ -301,7 +366,6 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                               type="button"
                               onClick={() => toggleExpand(rowId)}
                               className="p-1.5 rounded-md hover:bg-[#E2E8F0]/60 text-[#64748B] hover:text-[#0F172A]"
-                              title={lang === 'ar' ? 'التفاصيل' : 'Toggle details'}
                             >
                               {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                             </button>
@@ -311,46 +375,50 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
 
                       {expanded && (
                         <tr className="bg-[#F8FAFC]">
-                          <td colSpan={10} className="px-6 py-4 border-b border-[#E5E7EB]">
+                          <td colSpan={10} className="px-6 py-4 border-b border-[#E2E8F0]">
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3.5 space-y-1.5">
+                              <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-3.5 space-y-1.5">
                                 <div className="text-[11px] font-semibold text-[#64748B]">
-                                  {lang === 'ar' ? 'معلومات الصنف' : 'Item Details'}
+                                  {lang === 'ar' ? 'معلومات الصنف والـ FEFO' : 'SKU & FEFO Batch Policy'}
                                 </div>
                                 <div className="text-xs font-semibold text-[#0F172A]">
                                   {lang === 'ar' ? String(row.name_ar) : String(row.search_name)}
                                 </div>
-                                <div className="text-[11px] font-mono text-[#64748B]">Code: {String(row.item_code)}</div>
-                              </div>
-
-                              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3.5 space-y-1.5">
-                                <div className="text-[11px] font-semibold text-[#64748B]">
-                                  {lang === 'ar' ? 'المستودع والخانة التخزينية' : 'Warehouse & Bin Placement'}
+                                <div className="text-[11px] font-mono text-[#64748B]">
+                                  Code: {String(row.item_code)} · Batch: {String(row.batch_code || 'N/A')}
                                 </div>
-                                <div className="text-xs font-mono font-semibold text-[#0F172A]">{String(row.warehouse_id)}</div>
-                                <div className="text-[11px] font-mono text-[#64748B]">Bin Location: {String(row.location_code)}</div>
                               </div>
 
-                              <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3.5 space-y-2">
+                              <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-3.5 space-y-1.5">
                                 <div className="text-[11px] font-semibold text-[#64748B]">
-                                  {lang === 'ar' ? 'تفصيل الأرصدة' : 'Balance Breakdown'}
+                                  {lang === 'ar' ? 'المستودع والخانة التخزينية' : 'Warehouse & Bin Metadata'}
+                                </div>
+                                <div className="text-xs font-mono font-semibold text-[#0F172A]">{String(row.warehouse_id)} · {String(row.location_code)}</div>
+                                <div className="text-[11px] font-mono text-[#64748B]">
+                                  Type: {String(row.location_type || 'PICKING')} · Velocity: {String(row.velocity_class || 'B')}
+                                </div>
+                              </div>
+
+                              <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-3.5 space-y-2">
+                                <div className="text-[11px] font-semibold text-[#64748B]">
+                                  {lang === 'ar' ? 'معادلة المتاح للتعهد (ATP)' : 'Stock Separation Formula (ATP = On-Hand − Alloc − Quar)'}
                                 </div>
                                 <div className="grid grid-cols-4 gap-2 text-xs tabular-nums">
                                   <div>
-                                    <div className="text-[10px] text-[#94A3B8]">Phys</div>
-                                    <div className="font-bold text-[#0F172A]">{String(row.physical_qty)}</div>
+                                    <div className="text-[10px] text-[#64748B]">On-Hand</div>
+                                    <div className="font-bold text-[#0F172A]">{String(row.on_hand_qty ?? row.physical_qty)}</div>
                                   </div>
                                   <div>
-                                    <div className="text-[10px] text-[#94A3B8]">Res</div>
-                                    <div className="font-bold text-[#2563EB]">{String(row.reserved_qty)}</div>
+                                    <div className="text-[10px] text-[#64748B]">Alloc</div>
+                                    <div className="font-bold text-[#334155]">{String(row.allocated_qty ?? row.reserved_qty)}</div>
                                   </div>
                                   <div>
-                                    <div className="text-[10px] text-[#94A3B8]">Blk</div>
-                                    <div className="font-bold text-[#D97706]">{String(row.blocked_qty)}</div>
+                                    <div className="text-[10px] text-[#64748B]">Quar</div>
+                                    <div className="font-bold text-[#92400E]">{quar}</div>
                                   </div>
                                   <div>
-                                    <div className="text-[10px] text-[#94A3B8]">Avail</div>
-                                    <div className="font-bold text-[#16A34A]">{String(row.available_qty)}</div>
+                                    <div className="text-[10px] text-[#64748B]">ATP</div>
+                                    <div className="font-bold text-[#166534]">{atp}</div>
                                   </div>
                                 </div>
                               </div>
@@ -366,14 +434,15 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
           </div>
         </div>
       ) : (
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
+        <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl overflow-hidden w-full">
           <div className="overflow-x-auto w-full">
             <table className="w-full text-xs text-start">
-              <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
+              <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E2E8F0]">
                 <tr>
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">TX #</th>
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.date}</th>
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.itemCode}</th>
+                  <th className="px-4 py-3 text-start font-semibold text-[11px]">Dir</th>
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.warehouse}</th>
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">Type</th>
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.qty}</th>
@@ -382,22 +451,39 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                   <th className="px-4 py-3 text-start font-semibold text-[11px]">Reason</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
-                {transactions.map((tx) => (
-                  <tr key={String(tx.id)} className="hover:bg-[#F8FAFC]">
-                    <td className="px-4 py-3 font-mono font-medium text-[#0F172A]">{String(tx.tx_number)}</td>
-                    <td className="px-4 py-3 tabular-nums text-[#64748B]">{String(tx.timestamp)}</td>
-                    <td className="px-4 py-3 font-mono">{String(tx.product_code)}</td>
-                    <td className="px-4 py-3">{String(tx.warehouse_id)}</td>
-                    <td className="px-4 py-3 font-mono text-[11px]">{String(tx.tx_type)}</td>
-                    <td className={`px-4 py-3 tabular-nums font-bold ${Number(tx.quantity) < 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
-                      {Number(tx.quantity) > 0 ? `+${String(tx.quantity)}` : String(tx.quantity)}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-[#64748B]">{String(tx.ref_doc_number)}</td>
-                    <td className="px-4 py-3 text-[#64748B]">{String(tx.user_name)}</td>
-                    <td className="px-4 py-3 text-[#64748B]">{String(tx.reason)}</td>
-                  </tr>
-                ))}
+              <tbody className="divide-y divide-[#E2E8F0]">
+                {transactions.map((tx) => {
+                  const qtyNum = Number(tx.quantity);
+                  const dir = String(tx.direction || (qtyNum < 0 ? 'OUT' : 'IN'));
+                  return (
+                    <tr key={String(tx.id)} className="hover:bg-[#F8FAFC]">
+                      <td className="px-4 py-3 font-mono font-medium text-[#0F172A]">{String(tx.tx_number)}</td>
+                      <td className="px-4 py-3 tabular-nums text-[#64748B]">{String(tx.timestamp)}</td>
+                      <td className="px-4 py-3 font-mono">{String(tx.product_code)}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                            dir === 'IN'
+                              ? 'bg-[#DCFCE7] border-[#BBF7D0] text-[#166534]'
+                              : dir === 'OUT' || dir === 'FREEZE'
+                              ? 'bg-[#FEE2E2] border-[#FECACA] text-[#991B1B]'
+                              : 'bg-[#FEF3C7] border-[#FDE68A] text-[#92400E]'
+                          }`}
+                        >
+                          {dir}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">{String(tx.warehouse_id)}</td>
+                      <td className="px-4 py-3 font-mono text-[11px]">{String(tx.tx_type)}</td>
+                      <td className={`px-4 py-3 tabular-nums font-bold ${qtyNum < 0 ? 'text-[#991B1B]' : 'text-[#166534]'}`}>
+                        {qtyNum > 0 ? `+${qtyNum}` : String(qtyNum)}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[#64748B]">{String(tx.ref_doc_number)}</td>
+                      <td className="px-4 py-3 text-[#64748B]">{String(tx.user_name)}</td>
+                      <td className="px-4 py-3 text-[#64748B]">{String(tx.reason)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -405,30 +491,185 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
         </div>
       )}
 
+      {/* Right Slide-Over Ledger & GL Drawer */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/35">
+          <div className="flex-1" onClick={() => setDrawerOpen(false)} />
+          <div className="w-full max-w-2xl bg-[#FFFFFF] border-s border-[#E2E8F0] h-full flex flex-col shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] bg-[#F1F5F9] flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-[#0F172A]">
+                  {lang === 'ar' ? 'سجل الصنف المزدوج ودفتر الأستاذ' : 'Immutable Inventory & GL Ledger Drawer'}
+                </h2>
+                {drawerData?.product && (
+                  <p className="text-xs text-[#64748B] mt-0.5 font-mono">
+                    {String(drawerData.product.code)} — {String(drawerData.product.search_name)}
+                  </p>
+                )}
+              </div>
+              <button type="button" onClick={() => setDrawerOpen(false)} className="p-1.5 rounded-lg hover:bg-[#E2E8F0] text-[#475569]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+              {drawerLoading ? (
+                <div className="py-12 text-center text-[#64748B]">Loading immutable ledger & GL pairs...</div>
+              ) : drawerData ? (
+                <>
+                  {/* FEFO Batches */}
+                  <div>
+                    <h3 className="font-semibold text-[#0F172A] mb-2">
+                      {lang === 'ar' ? 'الدفعات ومعدلات الصلاحية (FEFO)' : 'Active FEFO Batches & ATP Breakdown'}
+                    </h3>
+                    <div className="border border-[#E2E8F0] rounded-lg overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E2E8F0]">
+                          <tr>
+                            <th className="px-3 py-2 text-start">Batch</th>
+                            <th className="px-3 py-2 text-start">Expiry (FEFO)</th>
+                            <th className="px-3 py-2 text-start">Bin</th>
+                            <th className="px-3 py-2 text-end">On-Hand</th>
+                            <th className="px-3 py-2 text-end">Alloc</th>
+                            <th className="px-3 py-2 text-end">ATP</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E2E8F0]">
+                          {drawerData.batches.map((b, idx) => (
+                            <tr key={`${String(b.id)}-${idx}`}>
+                              <td className="px-3 py-2 font-mono font-semibold">{String(b.batch_code)}</td>
+                              <td className="px-3 py-2 tabular-nums">{String(b.expiry_date || '—')}</td>
+                              <td className="px-3 py-2 font-mono">{String(b.location_code || 'Unassigned')}</td>
+                              <td className="px-3 py-2 text-end tabular-nums">{String(b.on_hand_qty ?? 0)}</td>
+                              <td className="px-3 py-2 text-end tabular-nums">{String(b.allocated_qty ?? 0)}</td>
+                              <td className="px-3 py-2 text-end tabular-nums font-bold text-[#166534]">{String(b.atp_qty ?? 0)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Paired Inventory Ledger */}
+                  <div>
+                    <h3 className="font-semibold text-[#0F172A] mb-2">
+                      {lang === 'ar' ? 'قيود الحركات المخزنية (Append-Only)' : 'Append-Only Inventory Ledger Entries'}
+                    </h3>
+                    <div className="border border-[#E2E8F0] rounded-lg overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E2E8F0]">
+                          <tr>
+                            <th className="px-3 py-2 text-start">TX #</th>
+                            <th className="px-3 py-2 text-start">Dir</th>
+                            <th className="px-3 py-2 text-start">Type</th>
+                            <th className="px-3 py-2 text-end">Qty</th>
+                            <th className="px-3 py-2 text-start">Bin / Ref</th>
+                            <th className="px-3 py-2 text-start">Timestamp</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E2E8F0]">
+                          {drawerData.ledger.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="px-3 py-4 text-center text-[#64748B]">No movement history recorded yet.</td>
+                            </tr>
+                          ) : (
+                            drawerData.ledger.map((tx) => (
+                              <tr key={String(tx.id)}>
+                                <td className="px-3 py-2 font-mono">{String(tx.tx_number)}</td>
+                                <td className="px-3 py-2 font-semibold">{String(tx.direction || (Number(tx.quantity) < 0 ? 'OUT' : 'IN'))}</td>
+                                <td className="px-3 py-2 font-mono text-[11px]">{String(tx.tx_type)}</td>
+                                <td className={`px-3 py-2 text-end tabular-nums font-bold ${Number(tx.quantity) < 0 ? 'text-[#991B1B]' : 'text-[#166534]'}`}>
+                                  {Number(tx.quantity) > 0 ? `+${String(tx.quantity)}` : String(tx.quantity)}
+                                </td>
+                                <td className="px-3 py-2 font-mono text-[#475569]">
+                                  {String(tx.dest_bin_code || tx.source_bin_code || tx.ref_doc_number)}
+                                </td>
+                                <td className="px-3 py-2 tabular-nums text-[#64748B]">{String(tx.timestamp)}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Paired Double-Entry GL Journal Entries */}
+                  <div>
+                    <h3 className="font-semibold text-[#0F172A] mb-2">
+                      {lang === 'ar' ? 'القيود المحاسبية المرتبطة (DR / CR)' : 'Linked Double-Entry GL Postings (DR / CR)'}
+                    </h3>
+                    {!canViewFinance ? (
+                      <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B]">
+                        {lang === 'ar'
+                          ? 'القيم المالية مخفية حسب صلاحيات قسم المستودعات.'
+                          : 'Financial GL amounts are restricted for Warehouse/Floor roles by RBAC.'}
+                      </div>
+                    ) : drawerData.journalEntries.length === 0 ? (
+                      <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B]">
+                        No GL entries linked to recent movements for this SKU yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {drawerData.journalEntries.map((je) => (
+                          <div key={String(je.id)} className="border border-[#E2E8F0] rounded-lg overflow-hidden">
+                            <div className="px-3 py-2 bg-[#F1F5F9] border-b border-[#E2E8F0] flex items-center justify-between">
+                              <span className="font-mono font-semibold text-[#0F172A]">
+                                {String(je.entry_number)} · {String(je.ref_number)}
+                              </span>
+                              <span className="text-[#64748B]">{String(je.description)}</span>
+                            </div>
+                            <table className="w-full text-xs">
+                              <tbody className="divide-y divide-[#E2E8F0]">
+                                {((je.lines as Array<Record<string, unknown>>) || []).map((jl) => (
+                                  <tr key={String(jl.id)}>
+                                    <td className="px-3 py-1.5 font-mono w-20">{String(jl.account_code)}</td>
+                                    <td className="px-3 py-1.5">{String(jl.account_name)}</td>
+                                    <td className="px-3 py-1.5 text-end w-28">
+                                      {Number(jl.debit) > 0 ? <FinancialCell value={jl.debit} canView={canViewFinance} /> : '—'}
+                                    </td>
+                                    <td className="px-3 py-1.5 text-end w-28">
+                                      {Number(jl.credit) > 0 ? <FinancialCell value={jl.credit} canView={canViewFinance} /> : '—'}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+
       {modalMode && selectedRow && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4">
-          <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl shadow-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
+          <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl shadow-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
               <h3 className="text-sm font-semibold text-[#0F172A]">
-                {modalMode === 'adjust' ? (lang === 'ar' ? 'تسوية كمية المخزون' : 'Stock Adjustment') : lang === 'ar' ? 'حظر كمية مخزنية' : 'Block Stock Quantity'}
+                {modalMode === 'adjust' ? (lang === 'ar' ? 'تسوية كمية المخزون' : 'Stock Adjustment') : lang === 'ar' ? 'حجر كمية مخزنية' : 'Quarantine Stock Quantity'}
               </h3>
               <button type="button" onClick={() => setModalMode(null)}><X className="w-4 h-4 text-[#64748B]" /></button>
             </div>
             <form onSubmit={submitModal} className="p-5 space-y-3 text-xs">
-              <div className="p-2.5 bg-[#F4F6F9] rounded-lg border border-[#E5E7EB]">
+              <div className="p-2.5 bg-[#F8FAFC] rounded-lg border border-[#E2E8F0]">
                 <div className="font-mono font-semibold text-[#0F172A]">{String(selectedRow.item_code)} · {String(selectedRow.location_code)}</div>
                 <div className="text-[#64748B] mt-0.5">{String(selectedRow.search_name)}</div>
               </div>
               <div>
                 <label className="block font-medium text-[#0F172A] mb-1">
-                  {modalMode === 'adjust' ? (lang === 'ar' ? 'التغير في الكمية (+/-)' : 'Quantity Delta (+/-)') : lang === 'ar' ? 'الكمية المراد حظرها' : 'Quantity to Block'}
+                  {modalMode === 'adjust' ? (lang === 'ar' ? 'التغير في الكمية (+/-)' : 'Quantity Delta (+/-)') : lang === 'ar' ? 'الكمية المراد حجرها' : 'Quantity to Quarantine'}
                 </label>
                 <input
                   type="number"
                   required
                   value={qtyInput}
                   onChange={(e) => setQtyInput(Number(e.target.value))}
-                  className="w-full px-3 py-1.5 border border-[#E5E7EB] rounded-lg tabular-nums"
+                  className="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-lg tabular-nums"
                 />
               </div>
               <div>
@@ -438,11 +679,11 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                   required
                   value={reasonInput}
                   onChange={(e) => setReasonInput(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-[#E5E7EB] rounded-lg"
+                  className="w-full px-3 py-1.5 border border-[#E2E8F0] rounded-lg"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setModalMode(null)} className="px-3 py-1.5 border border-[#E5E7EB] rounded-lg">{t.cancel}</button>
+                <button type="button" onClick={() => setModalMode(null)} className="px-3 py-1.5 border border-[#E2E8F0] rounded-lg">{t.cancel}</button>
                 <button type="submit" className="px-4 py-1.5 bg-[#0F172A] text-white rounded-lg font-medium hover:bg-[#1E293B]">{t.submit}</button>
               </div>
             </form>

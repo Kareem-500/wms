@@ -831,9 +831,68 @@ export function initSchemaAndSeed(): void {
       credit REAL NOT NULL DEFAULT 0,
       memo TEXT
     );
+    CREATE TABLE IF NOT EXISTS item_batches (
+      id TEXT PRIMARY KEY,
+      product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      batch_code TEXT NOT NULL,
+      expiry_date TEXT,
+      manufactured_at TEXT,
+      UNIQUE(product_id, batch_code)
+    );
+
+    CREATE TABLE IF NOT EXISTS cycle_count_tasks (
+      id TEXT PRIMARY KEY,
+      task_number TEXT UNIQUE NOT NULL,
+      warehouse_id TEXT NOT NULL REFERENCES warehouses(id),
+      location_id TEXT NOT NULL REFERENCES warehouse_locations(id),
+      product_id TEXT NOT NULL REFERENCES products(id),
+      batch_id TEXT,
+      book_qty INTEGER NOT NULL DEFAULT 0,
+      counted_qty INTEGER,
+      variance_qty INTEGER,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      trigger_reason TEXT NOT NULL,
+      assigned_to TEXT,
+      counted_by TEXT,
+      created_at TEXT NOT NULL,
+      counted_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS vendor_invoices (
+      id TEXT PRIMARY KEY,
+      invoice_number TEXT UNIQUE NOT NULL,
+      purchase_order_id TEXT NOT NULL REFERENCES purchase_orders(id),
+      po_number TEXT NOT NULL,
+      grn_ref TEXT NOT NULL,
+      supplier_id TEXT NOT NULL REFERENCES suppliers(id),
+      po_amount REAL NOT NULL DEFAULT 0,
+      grn_amount REAL NOT NULL DEFAULT 0,
+      invoice_amount REAL NOT NULL DEFAULT 0,
+      variance_amount REAL NOT NULL DEFAULT 0,
+      match_status TEXT NOT NULL DEFAULT 'MATCHED',
+      gl_journal_id TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      approved_by TEXT
+    );
   `);
 
   // Safe idempotent column upgrades for pre-existing databases
+  ensureColumn('warehouse_locations', 'location_type', "TEXT NOT NULL DEFAULT 'PICKING'");
+  ensureColumn('warehouse_locations', 'velocity_class', "TEXT NOT NULL DEFAULT 'B'");
+  ensureColumn('warehouse_locations', 'is_frozen', 'INTEGER NOT NULL DEFAULT 0');
+
+  ensureColumn('products', 'tracking_mode', "TEXT NOT NULL DEFAULT 'FEFO'");
+  ensureColumn('products', 'inventory_account_code', "TEXT NOT NULL DEFAULT '1300'");
+  ensureColumn('products', 'cogs_account_code', "TEXT NOT NULL DEFAULT '5010'");
+
+  ensureColumn('inventory', 'batch_id', 'TEXT');
+
+  ensureColumn('inventory_transactions', 'tx_group_id', 'TEXT');
+  ensureColumn('inventory_transactions', 'idempotency_key', 'TEXT');
+  ensureColumn('inventory_transactions', 'direction', 'TEXT');
+  ensureColumn('inventory_transactions', 'batch_id', 'TEXT');
+
   ensureColumn('sales_orders', 'created_at', 'TEXT');
   ensureColumn('sales_orders', 'delivery_date', 'TEXT');
   ensureColumn('sales_orders', 'assigned_user_id', 'TEXT');
@@ -860,6 +919,25 @@ export function initSchemaAndSeed(): void {
 
   ensureColumn('print_jobs', 'document_version', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('print_jobs', 'is_reprint', 'INTEGER NOT NULL DEFAULT 0');
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_tx_idempotency ON inventory_transactions(idempotency_key) WHERE idempotency_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_batches_prod_exp ON item_batches(product_id, expiry_date);
+    CREATE INDEX IF NOT EXISTS idx_cycle_tasks_status ON cycle_count_tasks(status, warehouse_id);
+    CREATE INDEX IF NOT EXISTS idx_vendor_inv_po ON vendor_invoices(purchase_order_id);
+
+    CREATE TRIGGER IF NOT EXISTS trg_immutable_ledger_update
+    BEFORE UPDATE ON inventory_transactions
+    BEGIN
+      SELECT RAISE(ABORT, 'inventory_ledger is append-only; post a compensating transaction instead.');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_immutable_ledger_delete
+    BEFORE DELETE ON inventory_transactions
+    BEGIN
+      SELECT RAISE(ABORT, 'inventory_ledger is append-only; post a compensating transaction instead.');
+    END;
+  `);
 
   db.exec(`
     -- Performance Indexes for 1,000-2,000 Orders/Day
@@ -1411,5 +1489,67 @@ function migrateAndEnsureOperationalData(): void {
         ELSE 'Not Shipped'
       END
     `).run();
+
+    // 5. Enterprise WMS & Double-Entry GL Upgrade Backfills
+    db.prepare(`INSERT OR IGNORE INTO accounts (code, name, name_ar, type, balance) VALUES ('5020', 'Inventory Shrinkage & Cycle Variance', 'عجز وفروقات الجرد الدوري', 'EXPENSE', 0)`).run();
+
+    db.prepare(`
+      UPDATE warehouse_locations
+      SET location_type = CASE
+        WHEN id = 'LOC-C05' OR LOWER(zone) LIKE '%quarantine%' THEN 'QUARANTINE'
+        WHEN id IN ('LOC-C04', 'LOC-P02', 'LOC-D02') OR LOWER(zone) LIKE '%bulk%' OR LOWER(zone) LIKE '%reserve%' THEN 'STORAGE'
+        WHEN id = 'LOC-RCV1' THEN 'RECEIVING'
+        WHEN id = 'LOC-STG1' THEN 'STAGING'
+        ELSE 'PICKING'
+      END,
+      velocity_class = CASE
+        WHEN id IN ('LOC-C01', 'LOC-C02', 'LOC-A01', 'LOC-P01', 'LOC-D01', 'LOC-STG1') THEN 'A'
+        WHEN id IN ('LOC-C03', 'LOC-A02', 'LOC-RCV1') THEN 'B'
+        ELSE 'C'
+      END,
+      is_frozen = CASE WHEN is_blocked = 1 THEN 1 ELSE is_frozen END
+    `).run();
+
+    db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)`)
+      .run('LOC-RCV1', 'WH-ANS1', 'Receiving Dock', 'RCV', 'R00', 'S1', 'D01', 'ANS1-RCV-DOCK-01', 5000, 'RECEIVING', 'B');
+    db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)`)
+      .run('LOC-STG1', 'WH-ANS1', 'Outbound Staging', 'STG', 'S00', 'S1', 'D01', 'ANS1-STG-DOCK-01', 4000, 'STAGING', 'A');
+
+    // Seed FEFO batches (2 batches per product)
+    const batchCount = (db.prepare('SELECT COUNT(*) AS cnt FROM item_batches').get() as { cnt: number }).cnt;
+    if (batchCount === 0) {
+      const prodIds = db.prepare('SELECT id, code FROM products ORDER BY code').all() as Array<{ id: string; code: string }>;
+      const insBatch = db.prepare('INSERT OR IGNORE INTO item_batches (id, product_id, batch_code, expiry_date, manufactured_at) VALUES (?, ?, ?, ?, ?)');
+      for (let i = 0; i < prodIds.length; i++) {
+        const p = prodIds[i];
+        const shortCode = p.code.replace('Item0000', 'B');
+        insBatch.run(`BAT-${p.id}-A`, p.id, `${shortCode}-26A`, `2027-0${(i % 6) + 2}-15`, '2026-02-15');
+        insBatch.run(`BAT-${p.id}-B`, p.id, `${shortCode}-26B`, `2028-0${(i % 6) + 4}-28`, '2026-09-10');
+      }
+    }
+
+    // Link existing inventory rows to earliest FEFO batch & ensure secondary overflow bin for ITEM-001
+    db.prepare(`UPDATE inventory SET batch_id = 'BAT-' || product_id || '-A' WHERE batch_id IS NULL`).run();
+    const altBal = db.prepare("SELECT id FROM inventory WHERE id = 'BAL-ALT-01'").get();
+    if (!altBal) {
+      db.prepare(`INSERT OR IGNORE INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated, batch_id) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`)
+        .run('BAL-ALT-01', 'ITEM-001', 'WH-ANS1', 'LOC-C04', 45, now, 'BAT-ITEM-001-B');
+    }
+
+    // Seed initial Blind Cycle Count tasks if empty
+    const ccCount = (db.prepare('SELECT COUNT(*) AS cnt FROM cycle_count_tasks').get() as { cnt: number }).cnt;
+    if (ccCount === 0) {
+      const insCC = db.prepare(`INSERT INTO cycle_count_tasks (id, task_number, warehouse_id, location_id, product_id, batch_id, book_qty, counted_qty, variance_qty, status, trigger_reason, assigned_to, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'OPEN', ?, ?, ?)`);
+      insCC.run('CC-001', 'CC-2026-0001', 'WH-ANS1', 'LOC-C01', 'ITEM-001', 'BAT-ITEM-001-A', 180, 'Scheduled Fast-Mover Blind Audit', 'Karim Soliman (Anshas 1)', now);
+      insCC.run('CC-002', 'CC-2026-0002', 'WH-ANS1', 'LOC-C03', 'ITEM-004', 'BAT-ITEM-004-A', 320, 'PPE High-Velocity Bin Verification', 'Tarek Mansour', now);
+    }
+
+    // Seed 3-Way Match Vendor Invoices if empty
+    const viCount = (db.prepare('SELECT COUNT(*) AS cnt FROM vendor_invoices').get() as { cnt: number }).cnt;
+    if (viCount === 0) {
+      const insVI = db.prepare(`INSERT INTO vendor_invoices (id, invoice_number, purchase_order_id, po_number, grn_ref, supplier_id, po_amount, grn_amount, invoice_amount, variance_amount, match_status, created_by, created_at, approved_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      insVI.run('VINV-001', 'VINV-2026-0001', 'PO-02', 'PO-2026-0002', 'GRN-2026-0002', 'SUP-002', 95000, 95000, 95000, 0, 'MATCHED', 'Rania Shoukry', '2026-12-01 11:15', 'Rania Shoukry');
+      insVI.run('VINV-002', 'VINV-2026-0002', 'PO-01', 'PO-2026-0001', 'GRN-PENDING', 'SUP-001', 178000, 0, 178000, 178000, 'VARIANCE_HOLD', 'Rania Shoukry', '2026-12-02 10:00', null);
+    }
   });
 }
