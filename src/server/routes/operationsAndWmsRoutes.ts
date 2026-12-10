@@ -2361,9 +2361,9 @@ operationsAndWmsRouter.post('/wms/floor-post', requireAuth, requirePermission('p
       .prepare(
         `SELECT p.*, pb.barcode
          FROM products p LEFT JOIN product_barcodes pb ON pb.product_id = p.id
-         WHERE LOWER(p.code) = LOWER(?) OR pb.barcode = ? LIMIT 1`
+         WHERE LOWER(p.code) = LOWER(?) OR LOWER(p.id) = LOWER(?) OR pb.barcode = ? LIMIT 1`
       )
-      .get(cleanSku, cleanSku) as Record<string, any> | undefined;
+      .get(cleanSku, cleanSku, cleanSku) as Record<string, any> | undefined;
     if (!prod) return { ok: false as const, code: 404, error: `SKU or barcode "${cleanSku}" not found in Item Master.` };
 
     const inv = db
@@ -2414,6 +2414,7 @@ operationsAndWmsRouter.post('/wms/floor-post', requireAuth, requirePermission('p
       loc.id,
       signedQty,
       prod.standard_cost,
+      direction === 'IN' ? 'FLOOR_PUTAWAY' : 'FLOOR_PICK',
       refDoc,
       req.user!.id,
       req.user!.name,

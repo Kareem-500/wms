@@ -482,7 +482,7 @@ export const PickingView: React.FC<PickingViewProps> = ({ user, lang, activeWare
                 required
                 value={floorBin}
                 onChange={(e) => setFloorBin(e.target.value)}
-                placeholder="e.g. A1-A-01-01-01"
+                placeholder="e.g. ANS1-Z1-A01-R01-S1-B01"
                 className="w-full h-9 px-2.5 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] font-mono text-[#0F172A] focus:bg-white focus:outline-none focus:border-[#334155]"
               />
             </div>
@@ -495,7 +495,7 @@ export const PickingView: React.FC<PickingViewProps> = ({ user, lang, activeWare
                 required
                 value={floorSku}
                 onChange={(e) => setFloorSku(e.target.value)}
-                placeholder="e.g. ITEM-001 or 6221001001001"
+                placeholder="e.g. Item00001 or 6221001001001"
                 className="w-full h-9 px-2.5 border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] font-mono text-[#0F172A] focus:bg-white focus:outline-none focus:border-[#334155]"
               />
             </div>
