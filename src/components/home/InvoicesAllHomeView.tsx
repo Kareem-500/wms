@@ -1,23 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Bookmark,
-  CheckSquare,
-  ChevronDown,
-  ChevronUp,
-  ClipboardList,
-  Columns,
-  Download,
-  Eye,
-  Filter,
-  Plus,
-  Printer,
-  RefreshCw,
-  RotateCcw,
-  ShieldAlert,
-  SlidersHorizontal,
-  Trash2,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest, exportRowsToCsv } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language, NavModule } from '../../types';
@@ -118,22 +99,22 @@ interface ColumnDef {
 }
 
 const CONTROL_CENTER_COLUMNS: ColumnDef[] = [
-  { id: 'order_number', en: 'Sales Order #', ar: 'رقم الطلب', defaultVisible: true },
+  { id: 'status', en: 'Document Status', ar: 'حالة المستند', defaultVisible: true },
+  { id: 'order_number', en: 'Code', ar: 'رقم الطلب', defaultVisible: true },
+  { id: 'order_date', en: 'Date', ar: 'التاريخ', defaultVisible: true },
+  { id: 'confirm_date', en: 'Started', ar: 'تاريخ البدء', defaultVisible: true },
+  { id: 'delivery_date', en: 'Completed', ar: 'تاريخ التسليم', defaultVisible: true },
   { id: 'invoice_number', en: 'Invoice #', ar: 'رقم الفاتورة', defaultVisible: true },
   { id: 'customer', en: 'Customer', ar: 'العميل', defaultVisible: true },
-  { id: 'warehouses', en: 'Warehouse(s)', ar: 'المستودع', defaultVisible: true },
-  { id: 'status', en: 'Order Status', ar: 'حالة الطلب', defaultVisible: true },
-  { id: 'picking_status', en: 'Picking Status', ar: 'حالة التجهيز', defaultVisible: true },
-  { id: 'packing_status', en: 'Packing Status', ar: 'حالة التعبئة', defaultVisible: true },
-  { id: 'shipping_status', en: 'Shipping Status', ar: 'حالة الشحن', defaultVisible: true },
-  { id: 'qty_progress', en: 'Ordered / Picked / Rem', ar: 'مطلوب / مجهز / متبقي', defaultVisible: true },
+  { id: 'warehouses', en: 'Warehouse', ar: 'المستودع', defaultVisible: true },
+  { id: 'picking_status', en: 'Picking', ar: 'التجهيز', defaultVisible: true },
+  { id: 'packing_status', en: 'Packing', ar: 'التعبئة', defaultVisible: false },
+  { id: 'shipping_status', en: 'Shipping', ar: 'الشحن', defaultVisible: false },
+  { id: 'qty_progress', en: 'Plan / Pick / Rem', ar: 'مخطط / مجهز / متبقي', defaultVisible: true },
+  { id: 'assigned_user', en: 'Responsible', ar: 'المسؤول', defaultVisible: true },
+  { id: 'wh_responsible', en: 'WH Staff', ar: 'أمين المخزن', defaultVisible: false },
   { id: 'delivery_method', en: 'Delivery Method', ar: 'طريقة التسليم', defaultVisible: false },
-  { id: 'assigned_user', en: 'Assigned User', ar: 'المسؤول المعين', defaultVisible: true },
-  { id: 'wh_responsible', en: 'WH Responsible', ar: 'مسؤول المستودع', defaultVisible: false },
-  { id: 'calendar_flag', en: 'Weekday / Holiday', ar: 'اليوم / العطلة', defaultVisible: true },
-  { id: 'order_date', en: 'Created Date', ar: 'تاريخ الإنشاء', defaultVisible: false },
-  { id: 'confirm_date', en: 'Confirm Date', ar: 'تاريخ التأكيد', defaultVisible: false },
-  { id: 'delivery_date', en: 'Delivery Date', ar: 'تاريخ التسليم', defaultVisible: false },
+  { id: 'calendar_flag', en: 'Day / Holiday', ar: 'اليوم / العطلة', defaultVisible: false },
   { id: 'total_amount', en: 'Total', ar: 'الإجمالي', defaultVisible: true, financeOnly: true },
 ];
 
@@ -150,11 +131,11 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
   const [subTab, setSubTab] = useState<'control_center' | 'queues'>('control_center');
   const [homeData, setHomeData] = useState<HomeResponse | null>(null);
 
-  // Control Center Data
+  // Master Grid Data
   const [orders, setOrders] = useState<Array<Record<string, any>>>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize] = useState(25);
+  const [pageSize] = useState(15);
   const [sortBy, setSortBy] = useState('order_date');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [summary, setSummary] = useState({
@@ -172,6 +153,7 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
   const [showExtendedFilters, setShowExtendedFilters] = useState(false);
   const [savedFilters, setSavedFilters] = useState<Array<{ id: string; name: string; filter_json: string }>>([]);
   const [newFilterName, setNewFilterName] = useState('');
+  const [activeOnly, setActiveOnly] = useState(false);
 
   // Columns Preferences
   const [visibleColumns, setVisibleColumns] = useState<string[]>(
@@ -181,7 +163,6 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
 
   // Multi-row Selection & Bulk Actions
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [bulkDocType, setBulkDocType] = useState('sales_order');
   const [bulkAssignUserId, setBulkAssignUserId] = useState('');
   const [bulkValidationModal, setBulkValidationModal] = useState<{
     action: string;
@@ -191,13 +172,17 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
   } | null>(null);
   const [bulkBanner, setBulkBanner] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Lower Master-Detail Panel State (Intekey WMS Split-Screen Pattern)
+  const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
+  const [focusedOrderDetail, setFocusedOrderDetail] = useState<Record<string, any> | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailTab, setDetailTab] = useState<'lines' | 'picking' | 'history' | 'print_log'>('lines');
+  const [showVarianceOnly, setShowVarianceOnly] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [queueStatusFilter, setQueueStatusFilter] = useState('All');
-  const [expandedOrderIds, setExpandedOrderIds] = useState<string[]>([]);
 
-  const toggleExpandOrder = (id: string) => {
-    setExpandedOrderIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const canViewFinance =
     !['Warehouse', 'Packing', 'Shipping'].includes(user.departmentCode) &&
@@ -205,6 +190,19 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
       user.departmentCode === 'Sales' ||
       user.departmentCode === 'Administration' ||
       user.departmentCode === 'Management');
+
+  // F4 Keyboard Shortcut to Focus "Find by number (F4)" Input (Matching Reference UI)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F4') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const activeFilterCount = useMemo(() => {
     let cnt = 0;
@@ -295,7 +293,8 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
         apiRequest<{ filters: Array<{ id: string; name: string; filter_json: string }> }>('/saved-filters?page=orders_control_center'),
       ]);
 
-      setOrders(ccRes.orders || []);
+      const fetchedOrders = ccRes.orders || [];
+      setOrders(fetchedOrders);
       setTotal(ccRes.total || 0);
       setSummary(
         ccRes.summary || {
@@ -313,6 +312,15 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
       setRefWarehouses(ccRes.warehouses || []);
       setHomeData(homeRes);
       setSavedFilters(fltRes.filters || []);
+
+      // Keep Lower Master-Detail Panel synced to a valid selected row
+      if (fetchedOrders.length > 0) {
+        setFocusedOrderId((prev) =>
+          prev && fetchedOrders.some((o) => String(o.id) === prev) ? prev : String(fetchedOrders[0].id)
+        );
+      } else {
+        setFocusedOrderId(null);
+      }
     } catch {
       // non-fatal
     } finally {
@@ -328,6 +336,29 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
     loadAll();
   }, [activeWarehouseId, globalSearch, page, sortBy, sortDir, filters]);
 
+  // Load Lower Detail Panel whenever focusedOrderId changes
+  useEffect(() => {
+    if (!focusedOrderId) {
+      setFocusedOrderDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setDetailLoading(true);
+    apiRequest<{ order: Record<string, any> }>(`/orders/${focusedOrderId}`)
+      .then((res) => {
+        if (!cancelled) setFocusedOrderDetail(res.order || null);
+      })
+      .catch(() => {
+        if (!cancelled) setFocusedOrderDetail(null);
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [focusedOrderId]);
+
   const updateFilter = <K extends keyof FilterState>(key: K, val: FilterState[K]) => {
     setPage(1);
     setFilters((prev) => ({ ...prev, [key]: val }));
@@ -335,6 +366,7 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
 
   const clearAllFilters = () => {
     setPage(1);
+    setActiveOnly(false);
     setFilters(DEFAULT_FILTERS);
   };
 
@@ -372,33 +404,30 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
     }
   };
 
+  const displayedOrders = useMemo(() => {
+    if (!activeOnly) return orders;
+    return orders.filter((o) => !['Closed', 'Cancelled', 'Returned'].includes(String(o.status)));
+  }, [orders, activeOnly]);
+
   const toggleRowSelection = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const allVisibleSelected = orders.length > 0 && orders.every((o) => selectedIds.includes(String(o.id)));
+  const allVisibleSelected =
+    displayedOrders.length > 0 && displayedOrders.every((o) => selectedIds.includes(String(o.id)));
   const toggleSelectAllVisible = () => {
     if (allVisibleSelected) {
-      const visSet = new Set(orders.map((o) => String(o.id)));
+      const visSet = new Set(displayedOrders.map((o) => String(o.id)));
       setSelectedIds((prev) => prev.filter((id) => !visSet.has(id)));
     } else {
-      const merged = new Set([...selectedIds, ...orders.map((o) => String(o.id))]);
+      const merged = new Set([...selectedIds, ...displayedOrders.map((o) => String(o.id))]);
       setSelectedIds(Array.from(merged));
     }
   };
 
-  const handleBulkPrint = () => {
-    const selectedOrders = orders.filter((o) => selectedIds.includes(String(o.id)));
-    if (selectedOrders.length === 0) return;
-    onPrintOrder(
-      selectedOrders.map((o) => String(o.order_number)),
-      bulkDocType,
-      `${selectedOrders.length} ${lang === 'ar' ? 'طلبات' : 'Orders'}`
-    );
-  };
-
-  const initiateBulkAction = async (action: string, label: string) => {
-    if (selectedIds.length === 0) return;
+  const initiateBulkAction = async (action: string, label: string, overrideIds?: string[]) => {
+    const ids = overrideIds && overrideIds.length > 0 ? overrideIds : selectedIds;
+    if (ids.length === 0) return;
     setBulkBanner(null);
     try {
       const res = await apiRequest<{
@@ -407,7 +436,7 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
         blocked: Array<{ orderId: string; orderNumber: string; reason: string }>;
       }>('/orders/bulk-validate', {
         method: 'POST',
-        body: { orderIds: selectedIds, action },
+        body: { orderIds: ids, action },
       });
       setBulkValidationModal({ action, label, eligible: res.eligible || [], blocked: res.blocked || [] });
     } catch (err) {
@@ -468,25 +497,6 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
     }
   };
 
-  const kpiCards = homeData
-    ? [
-        { label: lang === 'ar' ? 'إجمالي الفواتير' : 'Total Invoices', val: homeData.kpis.totalInvoices },
-        { label: lang === 'ar' ? 'إجمالي أوامر البيع' : 'Total Orders', val: homeData.kpis.totalOrders },
-        { label: lang === 'ar' ? 'انتظار التجهيز' : 'Pending Picking', val: homeData.kpis.pendingPicking },
-        { label: lang === 'ar' ? 'جاري التجهيز' : 'Picking In Progress', val: homeData.kpis.pickingInProgress },
-        { label: lang === 'ar' ? 'مجهز فعليًا' : 'Picked Orders', val: homeData.kpis.pickedOrders },
-        { label: lang === 'ar' ? 'قيد التعبئة' : 'Packing Orders', val: homeData.kpis.packingOrders },
-        { label: lang === 'ar' ? 'جاهز للشحن' : 'Ready to Ship', val: homeData.kpis.readyToShip },
-        { label: lang === 'ar' ? 'تم الشحن' : 'Shipped', val: homeData.kpis.shipped },
-        { label: lang === 'ar' ? 'تم التسليم' : 'Delivered', val: homeData.kpis.delivered },
-        {
-          label: lang === 'ar' ? 'استثناءات / معلق' : 'Exceptions / Hold',
-          val: homeData.kpis.exceptions,
-          danger: homeData.kpis.exceptions > 0,
-        },
-      ]
-    : [];
-
   const filterQueueStatus = <T extends Record<string, unknown>>(rows: T[], field: string) => {
     if (queueStatusFilter === 'All') return rows;
     return rows.filter((r) => String(r[field] || '').toLowerCase() === queueStatusFilter.toLowerCase());
@@ -500,45 +510,185 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
     (c) => visibleColumns.includes(c.id) && (!c.financeOnly || canViewFinance)
   );
 
+  const focusedOrderSummary = useMemo(
+    () => orders.find((o) => String(o.id) === focusedOrderId) || null,
+    [orders, focusedOrderId]
+  );
+
+  const detailLines = useMemo(() => {
+    const rawLines = (focusedOrderDetail?.lines as Array<Record<string, any>>) || [];
+    if (!showVarianceOnly) return rawLines;
+    return rawLines.filter((l) => Number(l.ordered_qty || 0) - Number(l.picked_qty || 0) !== 0);
+  }, [focusedOrderDetail, showVarianceOnly]);
+
+  const detailPickingOrders = (focusedOrderDetail?.pickingOrders as Array<Record<string, any>>) || [];
+  const detailHistory = (focusedOrderDetail?.history as Array<Record<string, any>>) || [];
+  const detailPrintHistory = (focusedOrderDetail?.printHistory as Array<Record<string, any>>) || [];
+
+  const isRowInWarehouseVerified = (o: Record<string, any>) => {
+    const st = String(o.status || '').toLowerCase();
+    const pk = String(o.picking_status || '').toLowerCase();
+    return (
+      st.includes('picked') ||
+      st.includes('packed') ||
+      st.includes('shipped') ||
+      st.includes('delivered') ||
+      st.includes('closed') ||
+      pk.includes('fully picked')
+    );
+  };
+
   return (
-    <div className="space-y-4 w-full">
-      {/* Header & Screenshot-Matched Action Cluster */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-4">
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">{t.homeTitle}</h1>
-            <p className="text-xs text-[#64748B] mt-0.5">{t.oneSource}</p>
+    <div className="space-y-2.5 w-full">
+      {/* Main Unified White Workspace Sheet (Exact Intekey WMS Look) */}
+      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden w-full">
+        {/* Top Slim Filter Strip (Period · Author/Responsible · Find by number F4 · View Mode) */}
+        <div className="no-print px-4 py-2.5 border-b border-[#F1F5F9] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            {/* Period */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[#6B7280] font-medium whitespace-nowrap">
+                {lang === 'ar' ? 'الفترة' : 'Period'}
+              </span>
+              <div className="inline-flex items-center border border-[#E5E7EB] rounded-full bg-[#FFFFFF] px-2.5 h-7 gap-1">
+                <input
+                  type="date"
+                  value={filters.createdDateFrom}
+                  onChange={(e) => updateFilter('createdDateFrom', e.target.value)}
+                  className="text-[11px] text-[#374151] bg-transparent focus:outline-none w-26 tabular-nums"
+                  aria-label="Date from"
+                />
+                <span className="text-[#D1D5DB]">—</span>
+                <input
+                  type="date"
+                  value={filters.createdDateTo}
+                  onChange={(e) => updateFilter('createdDateTo', e.target.value)}
+                  className="text-[11px] text-[#374151] bg-transparent focus:outline-none w-26 tabular-nums"
+                  aria-label="Date to"
+                />
+              </div>
+            </div>
+
+            {/* Author / Responsible */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[#6B7280] font-medium whitespace-nowrap">
+                {lang === 'ar' ? 'المسؤول' : 'Author'}
+              </span>
+              <select
+                value={filters.assignedUser}
+                onChange={(e) => updateFilter('assignedUser', e.target.value)}
+                className="h-7 px-3 text-[11px] text-[#374151] border border-[#E5E7EB] rounded-full bg-[#FFFFFF] focus:outline-none focus:border-[#9CA3AF] min-w-36"
+              >
+                <option value="ALL">{lang === 'ar' ? 'الكل' : 'All Staff'}</option>
+                {refUsers.map((u) => (
+                  <option key={u.id} value={u.name}>
+                    {lang === 'ar' ? u.name_ar : u.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Find by number (F4) */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[#6B7280] font-medium whitespace-nowrap">
+                {lang === 'ar' ? 'بحث بالرقم (F4)' : 'Find by number (F4)'}
+              </span>
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={filters.salesOrderNumber}
+                onChange={(e) => updateFilter('salesOrderNumber', e.target.value)}
+                placeholder={lang === 'ar' ? 'رقم الطلب / المستند...' : 'Order or Doc #...'}
+                className="h-7 px-3 text-[11px] text-[#111827] border border-[#E5E7EB] rounded-full bg-[#FFFFFF] focus:outline-none focus:border-[#9CA3AF] w-44"
+              />
+            </div>
+
+            {/* Quick Customer / SKU filter */}
+            <input
+              type="text"
+              value={filters.customerName}
+              onChange={(e) => updateFilter('customerName', e.target.value)}
+              placeholder={lang === 'ar' ? 'العميل...' : 'Customer...'}
+              className="h-7 px-3 text-[11px] text-[#111827] border border-[#E5E7EB] rounded-full bg-[#FFFFFF] focus:outline-none focus:border-[#9CA3AF] w-36"
+            />
           </div>
-          <div className="inline-flex border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] p-0.5">
-            <button
-              type="button"
-              onClick={() => setSubTab('control_center')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                subTab === 'control_center' ? 'bg-[#0F172A] text-white' : 'text-[#64748B] hover:text-[#0F172A]'
-              }`}
-            >
-              {lang === 'ar' ? 'مركز تحكم الطلبات (20 فلتر)' : 'All Orders Control Center'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('queues')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                subTab === 'queues' ? 'bg-[#0F172A] text-white' : 'text-[#64748B] hover:text-[#0F172A]'
-              }`}
-            >
-              {lang === 'ar' ? 'طوابير الاستلام والتسليم والشحن' : 'Receiving, Handover & 3PL'}
-            </button>
+
+          {/* Right Mode Switch & Summary Metrics (Unboxed Clean Metadata) */}
+          <div className="flex flex-wrap items-center gap-3 text-[11px]">
+            {homeData && (
+              <div className="hidden 2xl:flex items-center gap-2 text-[#6B7280] tabular-nums">
+                <span>
+                  {lang === 'ar' ? 'الطلبات' : 'Orders'}: <strong className="text-[#111827]">{homeData.kpis.totalOrders}</strong>
+                </span>
+                <span>·</span>
+                <span>
+                  {lang === 'ar' ? 'انتظار' : 'Pending'}: <strong className="text-[#B45309]">{homeData.kpis.pendingPicking}</strong>
+                </span>
+                <span>·</span>
+                <span>
+                  {lang === 'ar' ? 'مجهز' : 'Picked'}: <strong className="text-[#15803D]">{homeData.kpis.pickedOrders}</strong>
+                </span>
+                <span>·</span>
+                <span>
+                  {lang === 'ar' ? 'مشحون' : 'Shipped'}: <strong className="text-[#1D4ED8]">{homeData.kpis.shipped}</strong>
+                </span>
+                {homeData.kpis.exceptions > 0 && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      {lang === 'ar' ? 'استثناءات' : 'Exceptions'}:{' '}
+                      <strong className="text-[#B91C1C]">{homeData.kpis.exceptions}</strong>
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="inline-flex items-center rounded-md bg-[#F3F4F6] p-0.5">
+              <button
+                type="button"
+                onClick={() => setSubTab('control_center')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors ${
+                  subTab === 'control_center' ? 'bg-[#FFFFFF] text-[#111827] shadow-2xs' : 'text-[#6B7280] hover:text-[#111827]'
+                }`}
+              >
+                {lang === 'ar' ? 'الطلبات والفواتير' : 'Orders Grid'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('queues')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors ${
+                  subTab === 'queues' ? 'bg-[#FFFFFF] text-[#111827] shadow-2xs' : 'text-[#6B7280] hover:text-[#111827]'
+                }`}
+              >
+                {lang === 'ar' ? 'الاستلام والشحن' : 'Receiving & 3PL'}
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {subTab === 'control_center' && (
-            <>
+        {/* Collapsible 20-Filter Advanced Drawer */}
+        {subTab === 'control_center' && showExtendedFilters && (
+          <div className="no-print px-4 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB] space-y-2.5 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-6 gap-2">
+              <input
+                type="text"
+                value={filters.invoiceNumber}
+                onChange={(e) => updateFilter('invoiceNumber', e.target.value)}
+                placeholder={lang === 'ar' ? 'رقم الفاتورة' : 'Invoice #'}
+                className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              />
+              <input
+                type="text"
+                value={filters.itemQuery}
+                onChange={(e) => updateFilter('itemQuery', e.target.value)}
+                placeholder={lang === 'ar' ? 'كود / اسم الصنف' : 'Item SKU / Name'}
+                className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              />
               <select
                 value={filters.warehouseId}
                 onChange={(e) => updateFilter('warehouseId', e.target.value)}
-                className="h-9 px-3 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] focus:outline-none hover:border-[#CBD5E1]"
-                aria-label={t.warehouse}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
               >
                 <option value="ALL">{lang === 'ar' ? 'كل المستودعات' : 'All Warehouses'}</option>
                 {refWarehouses.map((w) => (
@@ -547,130 +697,14 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                   </option>
                 ))}
               </select>
-
-              <button
-                type="button"
-                onClick={() => setShowExtendedFilters((v) => !v)}
-                className={`inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium rounded-lg border transition-colors ${
-                  showExtendedFilters || activeFilterCount > 0
-                    ? 'border-[#0F172A] bg-[#F8FAFC] text-[#0F172A]'
-                    : 'border-[#E5E7EB] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-[#475569]" />
-                <span>{t.filterBy}</span>
-                {activeFilterCount > 0 && (
-                  <span className="font-mono font-bold text-[#2563EB]">({activeFilterCount})</span>
-                )}
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={loadAll}
-            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#475569] ${loading ? 'animate-spin' : ''}`} />
-            <span>{t.refresh}</span>
-          </button>
-
-          {user.permissions.includes('orders.write') && (
-            <button
-              type="button"
-              onClick={() => onNavigate('sales')}
-              className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B] transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{lang === 'ar' ? 'أمر بيع جديد' : 'New Sales Order'}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Unified Horizontal Divided KPI Strip Card (Matching Reference UI) */}
-      {kpiCards.length > 0 && (
-        <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden">
-          <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x rtl:divide-x-reverse divide-[#E5E7EB]">
-            {kpiCards.slice(0, 5).map((k) => (
-              <div key={k.label} className="px-5 py-3.5">
-                <div className="text-[11px] font-medium text-[#64748B] truncate">{k.label}</div>
-                <div className={`text-xl font-bold mt-1 tabular-nums ${k.danger ? 'text-[#DC2626]' : 'text-[#0F172A]'}`}>
-                  {k.val}
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="border-t border-[#E5E7EB] grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x rtl:divide-x-reverse divide-[#E5E7EB]">
-            {kpiCards.slice(5, 10).map((k) => (
-              <div key={k.label} className="px-5 py-3.5">
-                <div className="text-[11px] font-medium text-[#64748B] truncate">{k.label}</div>
-                <div className={`text-xl font-bold mt-1 tabular-nums ${k.danger ? 'text-[#DC2626]' : 'text-[#0F172A]'}`}>
-                  {k.val}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {bulkBanner && (
-        <div
-          className={`px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center justify-between ${
-            bulkBanner.ok ? 'bg-green-50 border-green-200 text-[#16A34A]' : 'bg-red-50 border-red-200 text-[#DC2626]'
-          }`}
-        >
-          <span>{bulkBanner.text}</span>
-          <button type="button" onClick={() => setBulkBanner(null)} className="p-0.5">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {subTab === 'control_center' ? (
-        <div className="space-y-3">
-          {/* 20-Filter Advanced Operational Toolbar */}
-          <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-4 space-y-3">
-            {/* Row 1: Primary Quick Filters (1..5, 13..15) */}
-            <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2 text-xs">
-              <input
-                type="text"
-                value={filters.salesOrderNumber}
-                onChange={(e) => updateFilter('salesOrderNumber', e.target.value)}
-                placeholder={lang === 'ar' ? '1. رقم أمر البيع' : '1. Sales Order #'}
-                className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-              />
-              <input
-                type="text"
-                value={filters.invoiceNumber}
-                onChange={(e) => updateFilter('invoiceNumber', e.target.value)}
-                placeholder={lang === 'ar' ? '2. رقم الفاتورة' : '2. Invoice #'}
-                className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-              />
-              <input
-                type="text"
-                value={filters.customerName}
-                onChange={(e) => updateFilter('customerName', e.target.value)}
-                placeholder={lang === 'ar' ? '3. اسم العميل' : '3. Customer Name'}
-                className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-              />
-              <input
-                type="text"
-                value={filters.itemQuery}
-                onChange={(e) => updateFilter('itemQuery', e.target.value)}
-                placeholder={lang === 'ar' ? '4. كود/اسم الصنف' : '4. Item # / Name'}
-                className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-              />
               <select
-                value={filters.warehouseId}
-                onChange={(e) => updateFilter('warehouseId', e.target.value)}
+                value={filters.orderStatus}
+                onChange={(e) => updateFilter('orderStatus', e.target.value)}
                 className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
               >
-                <option value="ALL">{lang === 'ar' ? '5. كل المستودعات' : '5. All Warehouses'}</option>
-                {refWarehouses.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.code} — {lang === 'ar' ? w.name_ar : w.name}
-                  </option>
+                <option value="ALL">{lang === 'ar' ? 'حالة الطلب (الكل)' : 'Order Status (All)'}</option>
+                {['Draft', 'Pending Review', 'Approved', 'Allocated', 'Picking Pending', 'Picking In Progress', 'Picked', 'Packing In Progress', 'Ready to Ship', 'Shipped', 'Delivered', 'Closed', 'On Hold'].map((s) => (
+                  <option key={s} value={s}>{s}</option>
                 ))}
               </select>
               <select
@@ -678,7 +712,7 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                 onChange={(e) => updateFilter('pickingStatus', e.target.value)}
                 className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
               >
-                <option value="ALL">{lang === 'ar' ? '13. حالة التجهيز' : '13. Picking Status'}</option>
+                <option value="ALL">{lang === 'ar' ? 'حالة التجهيز' : 'Picking Status'}</option>
                 {['Not Picked', 'Picking Pending', 'Picking In Progress', 'Partially Picked', 'Fully Picked', 'Picking Reversed'].map((s) => (
                   <option key={s} value={s}>{s}</option>
                 ))}
@@ -688,7 +722,7 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                 onChange={(e) => updateFilter('packingStatus', e.target.value)}
                 className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
               >
-                <option value="ALL">{lang === 'ar' ? '14. حالة التعبئة' : '14. Packing Status'}</option>
+                <option value="ALL">{lang === 'ar' ? 'حالة التعبئة' : 'Packing Status'}</option>
                 {['Not Packed', 'Packing In Progress', 'Packed', 'Packing Exception'].map((s) => (
                   <option key={s} value={s}>{s}</option>
                 ))}
@@ -698,244 +732,416 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                 onChange={(e) => updateFilter('shippingStatus', e.target.value)}
                 className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
               >
-                <option value="ALL">{lang === 'ar' ? '15. حالة الشحن' : '15. Shipping Status'}</option>
+                <option value="ALL">{lang === 'ar' ? 'حالة الشحن' : 'Shipping Status'}</option>
                 {['Not Shipped', 'Ready to Ship', 'Shipped', 'Partially Delivered', 'Delivered'].map((s) => (
                   <option key={s} value={s}>{s}</option>
                 ))}
               </select>
+              <select
+                value={filters.deliveryMethod}
+                onChange={(e) => updateFilter('deliveryMethod', e.target.value)}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              >
+                <option value="ALL">{lang === 'ar' ? 'طريقة التسليم' : 'Delivery Method'}</option>
+                <option value="Customer Warehouse Delivery">Customer Warehouse Delivery</option>
+                <option value="Warehouse Delivery">Warehouse Delivery</option>
+                <option value="Shipping Company">Shipping Company</option>
+                <option value="Store Pickup">Store Pickup</option>
+              </select>
+              <select
+                value={filters.invoiceWeekday}
+                onChange={(e) => updateFilter('invoiceWeekday', e.target.value)}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              >
+                <option value="ALL">{lang === 'ar' ? 'يوم الفاتورة' : 'Invoice Weekday'}</option>
+                {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+              <select
+                value={filters.holidayFilter}
+                onChange={(e) => updateFilter('holidayFilter', e.target.value)}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              >
+                <option value="ALL">{lang === 'ar' ? 'العطلات وأيام العمل' : 'Holiday / Working Day'}</option>
+                <option value="holiday_only">{lang === 'ar' ? 'عطلات رسمية فقط' : 'Official Holidays Only'}</option>
+                <option value="non_working_only">{lang === 'ar' ? 'أيام الراحة فقط' : 'Non-Working Days Only'}</option>
+                <option value="holiday_or_non_working">{lang === 'ar' ? 'عطلة أو غير عمل' : 'Holiday or Non-Working'}</option>
+                <option value="working_only">{lang === 'ar' ? 'أيام العمل فقط' : 'Working Days Only'}</option>
+              </select>
+              <select
+                value={filters.qtyState}
+                onChange={(e) => updateFilter('qtyState', e.target.value)}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              >
+                <option value="ALL">{lang === 'ar' ? 'حالة الكميات' : 'Qty Completion State'}</option>
+                <option value="Complete">Complete</option>
+                <option value="Partial">Partial</option>
+                <option value="Pending">Pending</option>
+              </select>
+              <select
+                value={filters.warehouseResponsible}
+                onChange={(e) => updateFilter('warehouseResponsible', e.target.value)}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              >
+                <option value="ALL">{lang === 'ar' ? 'مسؤول المستودع' : 'WH Responsible'}</option>
+                {refUsers.map((u) => (
+                  <option key={u.id} value={u.name}>
+                    {lang === 'ar' ? u.name_ar : u.name}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            {/* Extended Filters (6..12, 16..20) */}
-            {showExtendedFilters && (
-              <div className="pt-2.5 border-t border-[#E5E7EB] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-                <div className="bg-[#F7F8FA] p-2 rounded border border-[#E5E7EB]">
-                  <div className="text-[11px] font-semibold text-[#64748B] mb-1">
-                    {lang === 'ar' ? '6. تاريخ الفاتورة (من / إلى)' : '6. Invoice Date Range'}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input type="date" value={filters.invoiceDateFrom} onChange={(e) => updateFilter('invoiceDateFrom', e.target.value)} className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF]" />
-                    <input type="date" value={filters.invoiceDateTo} onChange={(e) => updateFilter('invoiceDateTo', e.target.value)} className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF]" />
-                  </div>
-                </div>
-                <div className="bg-[#F7F8FA] p-2 rounded border border-[#E5E7EB]">
-                  <div className="text-[11px] font-semibold text-[#64748B] mb-1">
-                    {lang === 'ar' ? '7. تاريخ التأكيد (من / إلى)' : '7. Confirmation Date Range'}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input type="date" value={filters.confirmDateFrom} onChange={(e) => updateFilter('confirmDateFrom', e.target.value)} className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF]" />
-                    <input type="date" value={filters.confirmDateTo} onChange={(e) => updateFilter('confirmDateTo', e.target.value)} className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF]" />
-                  </div>
-                </div>
-                <div className="bg-[#F7F8FA] p-2 rounded border border-[#E5E7EB]">
-                  <div className="text-[11px] font-semibold text-[#64748B] mb-1">
-                    {lang === 'ar' ? '8. تاريخ التسليم (من / إلى)' : '8. Delivery Date Range'}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input type="date" value={filters.deliveryDateFrom} onChange={(e) => updateFilter('deliveryDateFrom', e.target.value)} className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF]" />
-                    <input type="date" value={filters.deliveryDateTo} onChange={(e) => updateFilter('deliveryDateTo', e.target.value)} className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF]" />
-                  </div>
-                </div>
-                <div className="bg-[#F7F8FA] p-2 rounded border border-[#E5E7EB]">
-                  <div className="text-[11px] font-semibold text-[#64748B] mb-1">
-                    {lang === 'ar' ? '9. تاريخ الإنشاء (من / إلى)' : '9. Order Creation Date'}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input type="date" value={filters.createdDateFrom} onChange={(e) => updateFilter('createdDateFrom', e.target.value)} className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF]" />
-                    <input type="date" value={filters.createdDateTo} onChange={(e) => updateFilter('createdDateTo', e.target.value)} className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF]" />
-                  </div>
-                </div>
-
-                <select
-                  value={filters.invoiceWeekday}
-                  onChange={(e) => updateFilter('invoiceWeekday', e.target.value)}
-                  className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-                >
-                  <option value="ALL">{lang === 'ar' ? '10. يوم الفاتورة (الكل)' : '10. Invoice Weekday (All)'}</option>
-                  <option value="Sunday">Sunday</option>
-                  <option value="Monday">Monday</option>
-                  <option value="Tuesday">Tuesday</option>
-                  <option value="Wednesday">Wednesday</option>
-                  <option value="Thursday">Thursday</option>
-                  <option value="Friday">Friday</option>
-                  <option value="Saturday">Saturday</option>
-                </select>
-
-                <select
-                  value={filters.holidayFilter}
-                  onChange={(e) => updateFilter('holidayFilter', e.target.value)}
-                  className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-                >
-                  <option value="ALL">{lang === 'ar' ? '11. العطلات وأيام الراحة' : '11. Holiday / Non-Working Day'}</option>
-                  <option value="holiday_only">{lang === 'ar' ? 'أيام العطلات الرسمية فقط' : 'Official Holidays Only'}</option>
-                  <option value="non_working_only">{lang === 'ar' ? 'أيام الراحة الأسبوعية فقط' : 'Non-Working Weekdays Only'}</option>
-                  <option value="holiday_or_non_working">{lang === 'ar' ? 'عطلة أو غير عمل' : 'Holiday or Non-Working Day'}</option>
-                  <option value="working_only">{lang === 'ar' ? 'أيام العمل الرسمية فقط' : 'Working Days Only'}</option>
-                </select>
-
-                <select
-                  value={filters.deliveryMethod}
-                  onChange={(e) => updateFilter('deliveryMethod', e.target.value)}
-                  className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-                >
-                  <option value="ALL">{lang === 'ar' ? '12. طريقة التسليم' : '12. Delivery Method'}</option>
-                  <option value="Customer Warehouse Delivery">Customer Warehouse Delivery</option>
-                  <option value="Warehouse Delivery">Warehouse Delivery</option>
-                  <option value="Shipping Company">Shipping Company</option>
-                  <option value="Store Pickup">Store Pickup</option>
-                </select>
-
-                <select
-                  value={filters.qtyState}
-                  onChange={(e) => updateFilter('qtyState', e.target.value)}
-                  className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-                >
-                  <option value="ALL">{lang === 'ar' ? '18. حالة الكمية (جزئي/كامل/معلق)' : '18. Qty State (Partial/Complete)'}</option>
-                  <option value="Complete">Complete</option>
-                  <option value="Partial">Partial</option>
-                  <option value="Pending">Pending</option>
-                </select>
-
-                <select
-                  value={filters.assignedUser}
-                  onChange={(e) => updateFilter('assignedUser', e.target.value)}
-                  className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-                >
-                  <option value="ALL">{lang === 'ar' ? '16. الموظف المعين' : '16. Assigned User'}</option>
-                  {refUsers.map((u) => (
-                    <option key={u.id} value={u.name}>
-                      {lang === 'ar' ? u.name_ar : u.name}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={filters.warehouseResponsible}
-                  onChange={(e) => updateFilter('warehouseResponsible', e.target.value)}
-                  className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
-                >
-                  <option value="ALL">{lang === 'ar' ? '17. مسؤول المستودع' : '17. WH Responsible User'}</option>
-                  {refUsers.map((u) => (
-                    <option key={u.id} value={u.name}>
-                      {lang === 'ar' ? u.name_ar : u.name}
-                    </option>
-                  ))}
-                </select>
-
-                <label className="inline-flex items-center gap-2 px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#F7F8FA] cursor-pointer">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB]">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#374151]">
                   <input
                     type="checkbox"
                     checked={filters.hasRemainingQty}
                     onChange={(e) => updateFilter('hasRemainingQty', e.target.checked)}
                   />
-                  <span>{lang === 'ar' ? '19. طلبات بها كميات متبقية' : '19. Has Remaining Qty > 0'}</span>
+                  <span>{lang === 'ar' ? 'بها كمية متبقية > 0' : 'Remaining Qty > 0'}</span>
                 </label>
-
-                <label className="inline-flex items-center gap-2 px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#F7F8FA] cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#374151]">
                   <input
                     type="checkbox"
                     checked={filters.notYetPicked}
                     onChange={(e) => updateFilter('notYetPicked', e.target.checked)}
                   />
-                  <span>{lang === 'ar' ? '20. لم يُجهز بعد' : '20. Not Yet Picked Only'}</span>
+                  <span>{lang === 'ar' ? 'لم يُجهز بعد' : 'Not Yet Picked'}</span>
                 </label>
-              </div>
-            )}
-
-            {/* Filter Toolbar Action Footer */}
-            <div className="pt-2 border-t border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowExtendedFilters((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#F7F8FA] hover:bg-[#E5E7EB]/60 font-medium text-[#172033]"
-                >
-                  <Filter className="w-3.5 h-3.5 text-[#2563EB]" />
-                  <span>{lang === 'ar' ? 'فلاتر متقدمة (20)' : 'More Filters (20)'}</span>
-                  {activeFilterCount > 0 && (
-                    <span className="font-mono font-bold text-[#2563EB]">({activeFilterCount})</span>
-                  )}
-                  {showExtendedFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
-
-                {activeFilterCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={clearAllFilters}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E5E7EB] rounded text-[#DC2626] hover:bg-red-50"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{t.clearAll}</span>
-                  </button>
-                )}
-
-                <span className="text-[#64748B] px-1 tabular-nums">
-                  {t.matchingOrders}: <strong className="text-[#172033]">{total}</strong>
-                  {' · '}
-                  {lang === 'ar' ? 'غير مجهز:' : 'Unpicked:'} <strong>{summary.notYetPickedCount}</strong>
-                  {' · '}
+                <span className="text-[#6B7280] tabular-nums">
+                  {lang === 'ar' ? 'المطابق:' : 'Matched:'} <strong>{total}</strong> ·{' '}
+                  {lang === 'ar' ? 'غير مجهز:' : 'Unpicked:'} <strong>{summary.notYetPickedCount}</strong> ·{' '}
                   {lang === 'ar' ? 'متبقي:' : 'Remaining:'} <strong>{summary.withRemainingQtyCount}</strong>
-                  {' · '}
-                  {lang === 'ar' ? 'عطلات:' : 'Holidays:'} <strong>{summary.holidayOrNonWorkingCount}</strong>
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 relative">
-                {/* Saved Views */}
+              <div className="flex flex-wrap items-center gap-1.5">
                 <input
                   type="text"
                   value={newFilterName}
                   onChange={(e) => setNewFilterName(e.target.value)}
-                  placeholder={lang === 'ar' ? 'اسم العرض...' : 'Save view name...'}
-                  className="px-2 py-1 border border-[#E5E7EB] rounded w-32"
+                  placeholder={lang === 'ar' ? 'حفظ العرض باسم...' : 'Save view as...'}
+                  className="px-2 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF] w-32"
                 />
                 <button
                   type="button"
                   onClick={handleSaveFilter}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded bg-[#F7F8FA] hover:bg-[#E5E7EB]/60"
+                  className="px-2.5 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827] font-medium"
                 >
-                  <Bookmark className="w-3.5 h-3.5 text-[#2563EB]" />
-                  <span>{t.saveFilter}</span>
+                  {t.saveFilter}
                 </button>
                 {savedFilters.map((sf) => (
-                  <div key={sf.id} className="inline-flex items-center border border-[#E5E7EB] rounded bg-[#F7F8FA]">
-                    <button
-                      type="button"
-                      onClick={() => applySavedFilter(sf.filter_json)}
-                      className="px-2 py-1 text-[#172033] hover:text-[#2563EB]"
-                    >
+                  <span key={sf.id} className="inline-flex items-center rounded bg-[#FEF7B8] border border-[#E5C742]/50 text-[#111827]">
+                    <button type="button" onClick={() => applySavedFilter(sf.filter_json)} className="px-2 py-1 hover:underline">
                       {sf.name}
                     </button>
                     <button
                       type="button"
                       onClick={() => deleteSavedFilter(sf.id)}
-                      className="px-1.5 py-1 text-[#64748B] hover:text-[#DC2626] border-s border-[#E5E7EB]"
-                      aria-label="Delete view"
+                      className="pe-1.5 text-[#6B7280] hover:text-[#B91C1C]"
+                      aria-label="Delete saved view"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      ×
                     </button>
-                  </div>
+                  </span>
                 ))}
+                {activeFilterCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="px-2.5 py-1 rounded text-[#B91C1C] hover:bg-[#FEF2F2] font-medium"
+                  >
+                    {t.clearAll}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
-                {/* Columns Customizer */}
+        {/* Operation Feedback Banner */}
+        {bulkBanner && (
+          <div
+            className={`no-print px-4 py-2 border-b text-xs font-medium flex items-center justify-between ${
+              bulkBanner.ok
+                ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+            }`}
+          >
+            <span>{bulkBanner.text}</span>
+            <button type="button" onClick={() => setBulkBanner(null)} className="text-xs underline">
+              {t.close}
+            </button>
+          </div>
+        )}
+
+        {subTab === 'control_center' ? (
+          <>
+            {/* Section Micro-Label (Matching "Поступление" label above table in screenshot) */}
+            <div className="px-4 pt-2.5 pb-1 flex items-center justify-between text-[11px] text-[#6B7280]">
+              <span className="font-medium">
+                {lang === 'ar' ? 'الطلبات والمستندات التشغيلية' : 'Orders & Fulfillment Documents'}
+              </span>
+              {selectedIds.length > 0 && (
+                <span className="no-print text-[#111827] font-semibold tabular-nums">
+                  {selectedIds.length} {t.selectedOrders}
+                </span>
+              )}
+            </div>
+
+            {/* UPPER MASTER DATA GRID */}
+            <div className="overflow-x-auto w-full">
+              <table className="w-full text-xs text-start border-collapse">
+                <thead className="border-b border-[#E5E7EB] text-[#1F2937] bg-[#FFFFFF]">
+                  <tr>
+                    <th className="no-print px-3 py-2 text-start font-semibold text-[11px] w-10 whitespace-nowrap">
+                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                        <input type="checkbox" checked={allVisibleSelected} onChange={toggleSelectAllVisible} />
+                        <span>{lang === 'ar' ? 'تحديد' : 'Inc.'}</span>
+                      </label>
+                    </th>
+                    <th className="px-2.5 py-2 text-center font-semibold text-[11px] whitespace-nowrap">
+                      {lang === 'ar' ? 'بالمخزن' : 'In WH'}
+                    </th>
+                    {activeColumns.map((col) => (
+                      <th
+                        key={col.id}
+                        className="px-3 py-2 text-start font-semibold text-[11px] whitespace-nowrap cursor-pointer hover:text-[#000000] select-none"
+                        onClick={() => {
+                          if (
+                            ['order_number', 'status', 'picking_status', 'packing_status', 'shipping_status', 'order_date', 'total_amount'].includes(
+                              col.id
+                            )
+                          ) {
+                            toggleSort(col.id);
+                          }
+                        }}
+                      >
+                        {lang === 'ar' ? col.ar : col.en}
+                        {sortBy === col.id && (
+                          <span className="ms-1 text-[10px] text-[#9CA3AF]">{sortDir === 'ASC' ? '↑' : '↓'}</span>
+                        )}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F5F9]">
+                  {displayedOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={activeColumns.length + 2} className="px-4 py-8 text-center text-[#6B7280]">
+                        {loading ? t.loading : t.noRecords}
+                      </td>
+                    </tr>
+                  ) : (
+                    displayedOrders.map((o) => {
+                      const oid = String(o.id);
+                      const checked = selectedIds.includes(oid);
+                      const isFocused = focusedOrderId === oid;
+                      const verified = isRowInWarehouseVerified(o);
+                      const whList = (o.line_warehouse_ids as string[]) || [String(o.warehouse_id)];
+
+                      return (
+                        <tr
+                          key={oid}
+                          onClick={() => setFocusedOrderId(oid)}
+                          onDoubleClick={() => onInspectOrder(oid)}
+                          className={`cursor-pointer transition-colors ${
+                            isFocused
+                              ? 'bg-[#FEFCE8]/70'
+                              : checked
+                              ? 'bg-[#F8FAFC]'
+                              : 'hover:bg-[#F9FAFB]'
+                          }`}
+                        >
+                          <td className="no-print px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRowSelection(oid)}
+                              aria-label={`Select ${o.order_number}`}
+                            />
+                          </td>
+                          <td className="px-2.5 py-2 text-center">
+                            {verified ? (
+                              <span
+                                className="inline-flex items-center justify-center w-4 h-4 rounded-[3px] bg-[#FEF3C7] text-[#B45309] text-[10px] font-bold"
+                                title={lang === 'ar' ? 'تم التحقق بالمستودع' : 'Verified in Warehouse'}
+                              >
+                                ✓
+                              </span>
+                            ) : (
+                              <span className="inline-block w-3.5 h-3.5 rounded-[3px] border border-[#D1D5DB] align-middle" />
+                            )}
+                          </td>
+                          {activeColumns.map((col) => {
+                            switch (col.id) {
+                              case 'status':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap">
+                                    <StatusIndicator status={String(o.status)} />
+                                  </td>
+                                );
+                              case 'order_number':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 font-mono text-[11px] font-medium text-[#374151] whitespace-nowrap">
+                                    {String(o.order_number)}
+                                  </td>
+                                );
+                              case 'order_date':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
+                                    {String(o.order_date || '—').slice(0, 16)}
+                                  </td>
+                                );
+                              case 'confirm_date':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
+                                    {String(o.confirm_date || o.approval_date || '—').slice(0, 16)}
+                                  </td>
+                                );
+                              case 'delivery_date':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
+                                    {String(o.delivery_date || o.required_delivery_date || '—').slice(0, 16)}
+                                  </td>
+                                );
+                              case 'invoice_number':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 font-mono text-[11px] text-[#374151] whitespace-nowrap">
+                                    {o.invoice_number ? String(o.invoice_number) : '—'}
+                                  </td>
+                                );
+                              case 'customer':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 text-[11px] text-[#1F2937] max-w-44 truncate">
+                                    {lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}
+                                    {Number(o.customer_on_hold) === 1 && (
+                                      <span className="ms-1 text-[10px] font-semibold text-[#B91C1C]">HOLD</span>
+                                    )}
+                                  </td>
+                                );
+                              case 'warehouses':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 font-mono text-[11px] text-[#4B5563] whitespace-nowrap">
+                                    {whList.join(', ')}
+                                  </td>
+                                );
+                              case 'picking_status':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap">
+                                    <StatusIndicator status={String(o.picking_status)} />
+                                  </td>
+                                );
+                              case 'packing_status':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap">
+                                    <StatusIndicator status={String(o.packing_status)} />
+                                  </td>
+                                );
+                              case 'shipping_status':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap">
+                                    <StatusIndicator status={String(o.shipping_status)} />
+                                  </td>
+                                );
+                              case 'qty_progress':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] whitespace-nowrap">
+                                    <span className="text-[#1D4ED8] font-medium">{String(o.total_ordered_qty)}</span>
+                                    <span className="text-[#D1D5DB]"> / </span>
+                                    <span className="text-[#15803D] font-medium">{String(o.total_picked_qty)}</span>
+                                    <span className="text-[#D1D5DB]"> / </span>
+                                    <span className={Number(o.remaining_pick_qty) > 0 ? 'text-[#B91C1C] font-semibold' : 'text-[#6B7280]'}>
+                                      {String(o.remaining_pick_qty)}
+                                    </span>
+                                  </td>
+                                );
+                              case 'assigned_user':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 text-[11px] text-[#4B5563] whitespace-nowrap max-w-36 truncate">
+                                    {String(o.assigned_display || '—')}
+                                  </td>
+                                );
+                              case 'wh_responsible':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 text-[11px] text-[#6B7280] whitespace-nowrap">
+                                    {String(o.warehouse_responsible_display || '—')}
+                                  </td>
+                                );
+                              case 'delivery_method':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 text-[11px] text-[#6B7280] whitespace-nowrap">
+                                    {String(o.delivery_method || '—')}
+                                  </td>
+                                );
+                              case 'calendar_flag':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 text-[11px] whitespace-nowrap text-[#4B5563]">
+                                    {String(o.invoice_weekday_name || '—')}
+                                    {o.is_holiday ? (
+                                      <span className="ms-1 text-[10px] font-semibold text-[#B91C1C]">
+                                        ({String(o.holiday_name || 'Holiday')})
+                                      </span>
+                                    ) : null}
+                                  </td>
+                                );
+                              case 'total_amount':
+                                return (
+                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap font-medium text-[11px]">
+                                    <FinancialCell value={o.total_amount} canView={canViewFinance} />
+                                  </td>
+                                );
+                              default:
+                                return <td key={col.id} className="px-3 py-2">—</td>;
+                            }
+                          })}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* MID-TABLE ACTION TOOLBAR (Signature Intekey WMS Flat Grey Action Strip) */}
+            <div className="no-print px-4 py-2 border-t border-b border-[#E5E7EB] bg-[#FFFFFF] flex flex-wrap items-center justify-between gap-2 text-xs relative">
+              {/* Left Utility Actions */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowExtendedFilters((v) => !v)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                    showExtendedFilters || activeFilterCount > 0
+                      ? 'bg-[#FEF7B8] text-[#111827] border border-[#E5C742]'
+                      : 'bg-[#F3F4F6] text-[#374151] hover:bg-[#E5E7EB]'
+                  }`}
+                >
+                  {lang === 'ar' ? 'فلاتر' : 'Filters'}
+                  {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setShowColumnMenu((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded bg-[#FFFFFF] hover:bg-[#F7F8FA]"
+                  className="px-2.5 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#374151] text-[11px] font-medium transition-colors"
                 >
-                  <Columns className="w-3.5 h-3.5 text-[#172033]" />
-                  <span>{t.columns}</span>
+                  {t.columns}
                 </button>
+
                 {showColumnMenu && (
-                  <div className="absolute end-0 top-9 z-30 w-60 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg p-3 space-y-1.5">
-                    <div className="flex items-center justify-between pb-1.5 border-b border-[#E5E7EB] font-semibold text-[#172033]">
-                      <span>{lang === 'ar' ? 'تخصيص الأعمدة (محفوظ)' : 'Visible Columns (Saved)'}</span>
-                      <button type="button" onClick={() => setShowColumnMenu(false)}>
-                        <X className="w-3.5 h-3.5 text-[#64748B]" />
+                  <div className="absolute start-4 top-10 z-30 w-56 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg p-3 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between pb-1.5 border-b border-[#E5E7EB] font-semibold text-[#111827]">
+                      <span>{lang === 'ar' ? 'الأعمدة المعروضة' : 'Visible Columns'}</span>
+                      <button type="button" onClick={() => setShowColumnMenu(false)} className="text-[#6B7280] hover:text-[#111827]">
+                        ×
                       </button>
                     </div>
                     <div className="max-h-60 overflow-y-auto space-y-1">
                       {CONTROL_CENTER_COLUMNS.filter((c) => !c.financeOnly || canViewFinance).map((col) => (
-                        <label key={col.id} className="flex items-center gap-2 py-0.5 cursor-pointer hover:text-[#2563EB]">
+                        <label key={col.id} className="flex items-center gap-2 py-0.5 cursor-pointer hover:text-[#111827]">
                           <input
                             type="checkbox"
                             checked={visibleColumns.includes(col.id)}
@@ -950,692 +1156,621 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => exportRowsToCsv('orders_control_center.csv', orders)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E5E7EB] rounded hover:bg-[#F7F8FA]"
+                  onClick={() => exportRowsToCsv('orders_control_center.csv', displayedOrders)}
+                  className="px-2.5 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#374151] text-[11px] font-medium transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>CSV</span>
+                  CSV
                 </button>
-              </div>
-            </div>
-          </section>
 
-          {/* Bulk Action Bar */}
-          {selectedIds.length > 0 && (
-            <div className="bg-[#FFFFFF] border-2 border-[#2563EB] rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 font-semibold text-[#172033]">
-                <CheckSquare className="w-4 h-4 text-[#2563EB]" />
-                <span>
-                  {selectedIds.length} {t.selectedOrders}
-                </span>
                 <button
                   type="button"
-                  onClick={() => setSelectedIds([])}
-                  className="text-[11px] font-normal text-[#64748B] hover:text-[#DC2626] underline"
+                  onClick={loadAll}
+                  className="px-2.5 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#374151] text-[11px] font-medium transition-colors"
                 >
-                  {lang === 'ar' ? 'إلغاء التحديد' : 'Deselect'}
+                  {loading ? '...' : t.refresh}
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {user.permissions.includes('print.execute') && (
-                  <div className="inline-flex items-center border border-[#E5E7EB] rounded overflow-hidden">
-                    <select
-                      value={bulkDocType}
-                      onChange={(e) => setBulkDocType(e.target.value)}
-                      className="px-2 py-1 text-xs bg-[#F7F8FA] border-e border-[#E5E7EB]"
-                    >
-                      <option value="sales_order">Sales Order</option>
-                      <option value="picking_list">Picking List</option>
-                      <option value="packing_list">Packing List</option>
-                      <option value="delivery_note">Delivery Note</option>
-                      {canViewFinance && <option value="customer_invoice">Tax Invoice</option>}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={handleBulkPrint}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#172033] text-white font-medium hover:bg-slate-800"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>{lang === 'ar' ? 'طباعة المحدد' : 'Print Selected'}</span>
-                    </button>
-                  </div>
-                )}
+              {/* Right Operational Pill Buttons (Matching "Активные | Редактировать | Добавить | Печать...") */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveOnly((v) => !v)}
+                  className={`px-3 py-1 rounded text-[11px] font-medium transition-colors ${
+                    activeOnly
+                      ? 'bg-[#FEF7B8] text-[#111827] border border-[#E5C742]'
+                      : 'bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#374151]'
+                  }`}
+                >
+                  {activeOnly ? '✓ ' : ''}
+                  {lang === 'ar' ? 'النشطة فقط' : 'Active'}
+                </button>
 
-                {user.permissions.includes('operations.review') && (
+                {focusedOrderSummary && (
                   <button
                     type="button"
-                    onClick={() => initiateBulkAction('approve', lang === 'ar' ? 'اعتماد الطلبات المحددة' : 'Approve Selected Orders')}
-                    className="px-2.5 py-1 rounded bg-[#16A34A] text-white font-medium hover:bg-green-700"
+                    onClick={() => onInspectOrder(String(focusedOrderSummary.id))}
+                    className="px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] text-[11px] font-medium transition-colors"
+                  >
+                    {lang === 'ar' ? 'عرض التفاصيل' : 'Inspect'}
+                  </button>
+                )}
+
+                {user.permissions.includes('orders.write') && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('sales')}
+                    className="px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] text-[11px] font-medium transition-colors"
+                  >
+                    {lang === 'ar' ? 'إضافة طلب' : 'Add Order'}
+                  </button>
+                )}
+
+                {user.permissions.includes('operations.review') && (selectedIds.length > 0 || focusedOrderSummary) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      initiateBulkAction(
+                        'approve',
+                        lang === 'ar' ? 'اعتماد الطلبات' : 'Approve Orders',
+                        selectedIds.length > 0 ? selectedIds : focusedOrderSummary ? [String(focusedOrderSummary.id)] : []
+                      )
+                    }
+                    className="px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#15803D] text-[11px] font-medium transition-colors"
                   >
                     {lang === 'ar' ? 'اعتماد' : 'Approve'}
                   </button>
                 )}
 
-                {user.permissions.includes('allocation.execute') && (
+                {user.permissions.includes('allocation.execute') && (selectedIds.length > 0 || focusedOrderSummary) && (
                   <button
                     type="button"
-                    onClick={() => initiateBulkAction('allocate', lang === 'ar' ? 'تخصيص المخزون للمحدد' : 'Allocate Stock')}
-                    className="px-2.5 py-1 rounded bg-[#2563EB] text-white font-medium hover:bg-blue-700"
+                    onClick={() =>
+                      initiateBulkAction(
+                        'allocate',
+                        lang === 'ar' ? 'تخصيص المخزون' : 'Allocate Stock',
+                        selectedIds.length > 0 ? selectedIds : focusedOrderSummary ? [String(focusedOrderSummary.id)] : []
+                      )
+                    }
+                    className="px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1D4ED8] text-[11px] font-medium transition-colors"
                   >
-                    {lang === 'ar' ? 'تخصيص مخزون' : 'Allocate'}
+                    {lang === 'ar' ? 'تخصيص' : 'Allocate'}
                   </button>
                 )}
 
-                {user.permissions.includes('picking.execute') && (
+                {user.permissions.includes('picking.execute') && focusedOrderSummary && ['Allocated', 'Picking Pending'].includes(String(focusedOrderSummary.status)) && (
                   <button
                     type="button"
-                    onClick={() => initiateBulkAction('create_picking', lang === 'ar' ? 'إصدار أذون تجهيز' : 'Create Pick Lists')}
-                    className="px-2.5 py-1 rounded border border-[#E5E7EB] bg-[#F7F8FA] text-[#172033] font-medium hover:bg-[#E5E7EB]"
+                    onClick={() => handleQuickCreatePick(focusedOrderSummary)}
+                    className="px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] text-[11px] font-medium transition-colors"
                   >
-                    {lang === 'ar' ? 'إصدار أذون تجهيز' : 'Create Pick Lists'}
+                    {lang === 'ar' ? 'إصدار تجهيز' : 'Create Pick'}
                   </button>
                 )}
 
-                {(user.permissions.includes('orders.write') || user.permissions.includes('picking.supervise')) && (
-                  <div className="inline-flex items-center border border-[#E5E7EB] rounded overflow-hidden">
-                    <select
-                      value={bulkAssignUserId}
-                      onChange={(e) => setBulkAssignUserId(e.target.value)}
-                      className="px-2 py-1 text-xs bg-[#FFFFFF] border-e border-[#E5E7EB]"
-                    >
-                      {refUsers.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.name}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => initiateBulkAction('assign_user', lang === 'ar' ? 'تعيين مسؤول للمحدد' : 'Assign Responsible User')}
-                      className="px-2.5 py-1 bg-[#F7F8FA] text-[#172033] font-medium hover:bg-[#E5E7EB]"
-                    >
-                      {lang === 'ar' ? 'تعيين' : 'Assign'}
-                    </button>
+                {focusedOrderSummary && user.permissions.includes('print.execute') && (
+                  <button
+                    type="button"
+                    onClick={() => onPrintOrder(String(focusedOrderSummary.order_number), 'sales_order')}
+                    className="px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] text-[11px] font-medium transition-colors"
+                  >
+                    Print
+                  </button>
+                )}
+
+                {selectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#B91C1C] text-[11px] font-medium transition-colors"
+                  >
+                    {lang === 'ar' ? 'إلغاء التحديد' : 'Clear'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <PaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} lang={lang} />
+
+            {/* LOWER MASTER-DETAIL PANEL (Exact Intekey WMS Sub-Tabs & Outlined Qty/Variance Grid) */}
+            <div className="border-t-2 border-[#E5E7EB] bg-[#FFFFFF]">
+              {/* Sub-Tab Bar */}
+              <div className="no-print px-4 pt-2 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  {(
+                    [
+                      { id: 'lines', en: 'Document Lines', ar: 'بنود المستند' },
+                      { id: 'picking', en: 'Picking Tasks', ar: 'مهام التجهيز' },
+                      { id: 'history', en: 'Workflow History', ar: 'سجل الحركات' },
+                      { id: 'print_log', en: 'Print Audit', ar: 'سجل الطباعة' },
+                    ] as const
+                  ).map((tb) => {
+                    const active = detailTab === tb.id;
+                    return (
+                      <button
+                        key={tb.id}
+                        type="button"
+                        onClick={() => setDetailTab(tb.id)}
+                        className={`px-3 py-1.5 text-xs whitespace-nowrap rounded-t transition-colors ${
+                          active
+                            ? 'bg-[#F3F4F6] text-[#111827] font-semibold border-b-2 border-[#111827]'
+                            : 'text-[#6B7280] hover:text-[#111827] font-medium'
+                        }`}
+                      >
+                        {lang === 'ar' ? tb.ar : tb.en}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {focusedOrderDetail && (
+                  <div className="text-[11px] text-[#6B7280] pb-1.5 flex items-center gap-2 tabular-nums">
+                    <span className="font-mono font-semibold text-[#111827]">
+                      {String(focusedOrderDetail.order_number)}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {lang === 'ar'
+                        ? String(focusedOrderDetail.customer_name_ar || focusedOrderDetail.customer_name)
+                        : String(focusedOrderDetail.customer_name)}
+                    </span>
+                    <span>·</span>
+                    <span>{String(focusedOrderDetail.delivery_method || '—')}</span>
                   </div>
                 )}
               </div>
-            </div>
-          )}
 
-          {/* Main Operational Orders Table — Edge-to-Edge Full Width + Inline Expandable Detail Drawer */}
-          <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
-            <div className="overflow-x-auto w-full">
-              <table className="w-full text-xs text-start">
-                <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
-                  <tr>
-                    <th className="px-3.5 py-3 w-10">
-                      <input type="checkbox" checked={allVisibleSelected} onChange={toggleSelectAllVisible} />
-                    </th>
-                    {activeColumns.map((col) => (
-                      <th
-                        key={col.id}
-                        className="px-3.5 py-3 text-start font-semibold text-[11px] whitespace-nowrap cursor-pointer hover:text-[#0F172A]"
-                        onClick={() => {
-                          if (['order_number', 'status', 'picking_status', 'packing_status', 'shipping_status', 'order_date', 'total_amount'].includes(col.id)) {
-                            toggleSort(col.id);
-                          }
-                        }}
-                      >
-                        {lang === 'ar' ? col.ar : col.en}
-                      </th>
-                    ))}
-                    <th className="px-3.5 py-3 text-end font-semibold text-[11px] whitespace-nowrap">{t.actions}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
-                  {orders.length === 0 ? (
-                    <tr>
-                      <td colSpan={activeColumns.length + 2} className="px-4 py-10 text-center text-[#64748B]">
-                        {loading ? t.loading : t.noRecords}
-                      </td>
-                    </tr>
-                  ) : (
-                    orders.map((o) => {
-                      const oid = String(o.id);
-                      const checked = selectedIds.includes(oid);
-                      const expanded = expandedOrderIds.includes(oid);
-                      const whList = (o.line_warehouse_ids as string[]) || [String(o.warehouse_id)];
-                      const canQuickPick =
-                        ['Allocated', 'Picking Pending'].includes(String(o.status)) &&
-                        user.permissions.includes('picking.execute');
-
-                      return (
-                        <React.Fragment key={oid}>
-                          <tr className={`hover:bg-[#F8FAFC] transition-colors ${checked ? 'bg-blue-50/40' : expanded ? 'bg-[#F8FAFC]' : ''}`}>
-                            <td className="px-3.5 py-3">
-                              <input type="checkbox" checked={checked} onChange={() => toggleRowSelection(oid)} />
-                            </td>
-                            {activeColumns.map((col) => {
-                              switch (col.id) {
-                                case 'order_number':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 whitespace-nowrap">
-                                      <button
-                                        type="button"
-                                        onClick={() => onInspectOrder(oid)}
-                                        className="font-mono font-semibold text-[#0F172A] hover:text-[#2563EB] hover:underline"
-                                      >
-                                        {String(o.order_number)}
-                                      </button>
-                                      <div className="text-[11px] text-[#94A3B8] tabular-nums">
-                                        {String(o.order_date || '').slice(0, 10)}
-                                      </div>
-                                    </td>
-                                  );
-                                case 'invoice_number':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 font-mono text-[#0F172A] whitespace-nowrap">
-                                      {o.invoice_number ? String(o.invoice_number) : '—'}
-                                    </td>
-                                  );
-                                case 'customer':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 font-medium text-[#0F172A]">
-                                      <div>{lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}</div>
-                                      <div className="text-[11px] text-[#64748B] flex items-center gap-1.5">
-                                        <span>{String(o.delivery_method || '')}</span>
-                                        {Number(o.customer_on_hold) === 1 && (
-                                          <span className="text-[10px] font-semibold text-[#DC2626]">· HOLD</span>
-                                        )}
-                                      </div>
-                                    </td>
-                                  );
-                                case 'warehouses':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 font-mono text-[#0F172A] whitespace-nowrap">
-                                      {whList.join(' + ')}
-                                      {whList.length > 1 && (
-                                        <span className="ms-1 text-[10px] font-sans font-semibold text-[#2563EB]">
-                                          ({lang === 'ar' ? 'مقسم' : 'Split'})
-                                        </span>
-                                      )}
-                                    </td>
-                                  );
-                                case 'status':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 whitespace-nowrap">
-                                      <StatusIndicator status={String(o.status)} />
-                                    </td>
-                                  );
-                                case 'picking_status':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 whitespace-nowrap">
-                                      <StatusIndicator status={String(o.picking_status)} />
-                                    </td>
-                                  );
-                                case 'packing_status':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 whitespace-nowrap">
-                                      <StatusIndicator status={String(o.packing_status)} />
-                                    </td>
-                                  );
-                                case 'shipping_status':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 whitespace-nowrap">
-                                      <StatusIndicator status={String(o.shipping_status)} />
-                                    </td>
-                                  );
-                                case 'qty_progress':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 tabular-nums whitespace-nowrap">
-                                      <span className="font-semibold text-[#0F172A]">{String(o.total_ordered_qty)}</span>
-                                      <span className="text-[#94A3B8]"> / </span>
-                                      <span className="font-semibold text-[#16A34A]">{String(o.total_picked_qty)}</span>
-                                      <span className="text-[#94A3B8]"> / </span>
-                                      <span className={`font-semibold ${Number(o.remaining_pick_qty) > 0 ? 'text-[#D97706]' : 'text-[#64748B]'}`}>
-                                        {String(o.remaining_pick_qty)}
-                                      </span>
-                                    </td>
-                                  );
-                                case 'delivery_method':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 text-[#64748B] whitespace-nowrap">
-                                      {String(o.delivery_method)}
-                                    </td>
-                                  );
-                                case 'assigned_user':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 text-[#0F172A] whitespace-nowrap">
-                                      {String(o.assigned_display || '—')}
-                                    </td>
-                                  );
-                                case 'wh_responsible':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 text-[#64748B] whitespace-nowrap">
-                                      {String(o.warehouse_responsible_display || '—')}
-                                    </td>
-                                  );
-                                case 'calendar_flag':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 whitespace-nowrap">
-                                      <div className="text-[#0F172A]">{String(o.invoice_weekday_name || '-')}</div>
-                                      {o.is_holiday ? (
-                                        <span className="text-[10px] font-semibold text-[#DC2626]">
-                                          {String(o.holiday_name || 'Holiday')}
-                                        </span>
-                                      ) : o.is_non_working_day ? (
-                                        <span className="text-[10px] font-semibold text-[#D97706]">Non-Working Day</span>
-                                      ) : null}
-                                    </td>
-                                  );
-                                case 'order_date':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 tabular-nums text-[#64748B] whitespace-nowrap">
-                                      {String(o.order_date || '').slice(0, 10)}
-                                    </td>
-                                  );
-                                case 'confirm_date':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 tabular-nums text-[#64748B] whitespace-nowrap">
-                                      {String(o.confirm_date || o.approval_date || '—').slice(0, 10)}
-                                    </td>
-                                  );
-                                case 'delivery_date':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 tabular-nums text-[#64748B] whitespace-nowrap">
-                                      {String(o.delivery_date || o.required_delivery_date || '—').slice(0, 10)}
-                                    </td>
-                                  );
-                                case 'total_amount':
-                                  return (
-                                    <td key={col.id} className="px-3.5 py-3 whitespace-nowrap font-semibold">
-                                      <FinancialCell value={o.total_amount} canView={canViewFinance} />
-                                    </td>
-                                  );
-                                default:
-                                  return <td key={col.id} className="px-3.5 py-3">—</td>;
-                              }
-                            })}
-                            <td className="px-3.5 py-3 whitespace-nowrap">
-                              <div className="flex items-center justify-end gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => onInspectOrder(oid)}
-                                  className="p-1.5 border border-[#E5E7EB] rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC]"
-                                  title={t.inspect}
-                                >
-                                  <Eye className="w-3.5 h-3.5 text-[#0F172A]" />
-                                </button>
-                                {user.permissions.includes('print.execute') && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onPrintOrder(String(o.order_number), 'sales_order')}
-                                    className="p-1.5 border border-[#E5E7EB] rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC]"
-                                    title={t.print}
-                                  >
-                                    <Printer className="w-3.5 h-3.5 text-[#0F172A]" />
-                                  </button>
-                                )}
-                                {canQuickPick && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleQuickCreatePick(o)}
-                                    className="p-1.5 border border-[#E5E7EB] rounded-md bg-[#FFFFFF] hover:bg-blue-50 text-[#2563EB]"
-                                    title={lang === 'ar' ? 'إنشاء إذن تجهيز' : 'Create Pick List'}
-                                  >
-                                    <ClipboardList className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => toggleExpandOrder(oid)}
-                                  className="p-1.5 rounded-md hover:bg-[#E2E8F0]/60 text-[#64748B] hover:text-[#0F172A]"
-                                  title={lang === 'ar' ? 'توسيع التفاصيل' : 'Toggle details'}
-                                >
-                                  {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-
-                          {/* Inline Accordion 3-Card Summary Drawer (Matching Reference Screenshot) */}
-                          {expanded && (
-                            <tr className="bg-[#F8FAFC]">
-                              <td colSpan={activeColumns.length + 2} className="px-5 py-4 border-b border-[#E5E7EB]">
-                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                  <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3.5 space-y-2">
-                                    <div className="text-[11px] font-semibold text-[#64748B]">
-                                      {lang === 'ar' ? 'بيانات الطلب والمسؤولية' : 'Order & Assignment Info'}
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-3 text-xs pt-1">
-                                      <div>
-                                        <div className="text-[10px] text-[#94A3B8]">{t.orderNo}</div>
-                                        <div className="font-mono font-semibold text-[#0F172A]">{String(o.order_number)}</div>
-                                      </div>
-                                      <div>
-                                        <div className="text-[10px] text-[#94A3B8]">{t.invoiceNo}</div>
-                                        <div className="font-mono font-medium text-[#0F172A]">{o.invoice_number ? String(o.invoice_number) : '—'}</div>
-                                      </div>
-                                      <div>
-                                        <div className="text-[10px] text-[#94A3B8]">{lang === 'ar' ? 'المسؤول المعين' : 'Assigned User'}</div>
-                                        <div className="font-medium text-[#0F172A]">{String(o.assigned_display || '—')}</div>
-                                      </div>
-                                      <div>
-                                        <div className="text-[10px] text-[#94A3B8]">{lang === 'ar' ? 'مسؤول المستودع' : 'WH Responsible'}</div>
-                                        <div className="font-medium text-[#0F172A]">{String(o.warehouse_responsible_display || '—')}</div>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3.5 space-y-2">
-                                    <div className="text-[11px] font-semibold text-[#64748B]">
-                                      {lang === 'ar' ? 'المستودعات وتواريخ التنفيذ' : 'Warehouse & Schedule Dates'}
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-3 text-xs pt-1">
-                                      <div>
-                                        <div className="text-[10px] text-[#94A3B8]">{t.warehouse}</div>
-                                        <div className="font-mono font-semibold text-[#0F172A]">{whList.join(' + ')}</div>
-                                      </div>
-                                      <div>
-                                        <div className="text-[10px] text-[#94A3B8]">{lang === 'ar' ? 'طريقة التسليم' : 'Delivery Method'}</div>
-                                        <div className="font-medium text-[#0F172A]">{String(o.delivery_method || '—')}</div>
-                                      </div>
-                                      <div>
-                                        <div className="text-[10px] text-[#94A3B8]">{lang === 'ar' ? 'تاريخ التأكيد' : 'Confirm Date'}</div>
-                                        <div className="tabular-nums text-[#0F172A]">{String(o.confirm_date || o.approval_date || '—').slice(0, 10)}</div>
-                                      </div>
-                                      <div>
-                                        <div className="text-[10px] text-[#94A3B8]">{lang === 'ar' ? 'تاريخ التسليم' : 'Delivery Date'}</div>
-                                        <div className="tabular-nums text-[#0F172A]">{String(o.delivery_date || o.required_delivery_date || '—').slice(0, 10)}</div>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg p-3.5 space-y-2 flex flex-col justify-between">
-                                    <div>
-                                      <div className="text-[11px] font-semibold text-[#64748B]">
-                                        {lang === 'ar' ? 'حالات التجهيز والشحن والإجمالي' : 'Fulfillment & Totals'}
-                                      </div>
-                                      <div className="grid grid-cols-3 gap-2 text-xs pt-2">
-                                        <div>
-                                          <div className="text-[10px] text-[#94A3B8]">{lang === 'ar' ? 'التجهيز' : 'Picking'}</div>
-                                          <div className="mt-0.5"><StatusIndicator status={String(o.picking_status)} /></div>
-                                        </div>
-                                        <div>
-                                          <div className="text-[10px] text-[#94A3B8]">{lang === 'ar' ? 'التعبئة' : 'Packing'}</div>
-                                          <div className="mt-0.5"><StatusIndicator status={String(o.packing_status)} /></div>
-                                        </div>
-                                        <div>
-                                          <div className="text-[10px] text-[#94A3B8]">{lang === 'ar' ? 'الشحن' : 'Shipping'}</div>
-                                          <div className="mt-0.5"><StatusIndicator status={String(o.shipping_status)} /></div>
-                                        </div>
-                                      </div>
-                                    </div>
-                                    <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between gap-2 text-xs">
-                                      <div>
-                                        <span className="text-[#64748B] me-1">{t.total}:</span>
-                                        <FinancialCell value={o.total_amount} canView={canViewFinance} />
-                                      </div>
-                                      <button
-                                        type="button"
-                                        onClick={() => onInspectOrder(oid)}
-                                        className="px-2.5 py-1 rounded-md bg-[#0F172A] text-white font-medium hover:bg-[#1E293B]"
-                                      >
-                                        {lang === 'ar' ? 'فتح تفاصيل الطلب' : 'Inspect Full Order'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
+              {/* Detail Table Body */}
+              <div className="overflow-x-auto w-full min-h-44">
+                {!focusedOrderId ? (
+                  <div className="px-4 py-10 text-center text-xs text-[#6B7280]">
+                    {lang === 'ar' ? 'اختر طلباً من الجدول أعلاه لعرض بنوده وتفاصيله.' : 'Select a document row above to inspect its lines and fulfillment status.'}
+                  </div>
+                ) : detailLoading ? (
+                  <div className="px-4 py-10 text-center text-xs text-[#6B7280]">{t.loading}</div>
+                ) : detailTab === 'lines' ? (
+                  <table className="w-full text-xs text-start border-collapse">
+                    <thead className="border-b border-[#E5E7EB] text-[#1F2937] bg-[#FFFFFF]">
+                      <tr>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px] w-10">№</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'اسم الصنف' : 'Item Name'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الكود' : 'SKU'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المستودع' : 'Warehouse'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الحالة' : 'Line Status'}</th>
+                        <th className="px-3 py-2 text-center font-semibold text-[11px]">{lang === 'ar' ? 'الكمية المخططة' : 'Planned Qty'}</th>
+                        <th className="px-3 py-2 text-center font-semibold text-[11px]">{lang === 'ar' ? 'تم التجهيز' : 'Picked Qty'}</th>
+                        <th className="px-3 py-2 text-center font-semibold text-[11px]">{lang === 'ar' ? 'الفروقات / المتبقي' : 'Variance / Rem'}</th>
+                        {canViewFinance && (
+                          <>
+                            <th className="px-3 py-2 text-end font-semibold text-[11px]">{lang === 'ar' ? 'سعر الوحدة' : 'Unit Price'}</th>
+                            <th className="px-3 py-2 text-end font-semibold text-[11px]">{lang === 'ar' ? 'الإجمالي' : 'Line Total'}</th>
+                          </>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9]">
+                      {detailLines.length === 0 ? (
+                        <tr>
+                          <td colSpan={canViewFinance ? 10 : 8} className="px-4 py-8 text-center text-[#6B7280]">
+                            {showVarianceOnly
+                              ? lang === 'ar'
+                                ? 'لا توجد فروقات كمية لهذا الطلب.'
+                                : 'No quantity variances for this document.'
+                              : t.noRecords}
+                          </td>
+                        </tr>
+                      ) : (
+                        detailLines.map((line, idx) => {
+                          const planned = Number(line.ordered_qty || 0);
+                          const picked = Number(line.picked_qty || 0);
+                          const diff = picked - planned;
+                          return (
+                            <tr key={String(line.id)} className="hover:bg-[#F9FAFB]">
+                              <td className="px-3 py-2 text-[11px] text-[#9CA3AF] tabular-nums">{idx + 1}</td>
+                              <td className="px-3 py-2 text-[11px] text-[#1F2937] font-medium">
+                                {String(line.item_name || line.item_code)}
                               </td>
+                              <td className="px-3 py-2 font-mono text-[11px] text-[#6B7280] whitespace-nowrap">
+                                {String(line.item_code)}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-[11px] text-[#6B7280] whitespace-nowrap">
+                                {String(line.warehouse_id)}
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <StatusIndicator status={String(line.line_status || 'Open')} />
+                              </td>
+                              {/* Blue Outlined Planned Qty Box (Matching Screenshot) */}
+                              <td className="px-3 py-2 text-center">
+                                <span className="inline-flex items-center justify-center min-w-8 px-2 py-0.5 rounded-[4px] border border-[#93C5FD] text-[#1D4ED8] bg-[#EFF6FF]/40 text-[11px] font-medium tabular-nums">
+                                  {planned}
+                                </span>
+                              </td>
+                              {/* Green Outlined Picked Qty Box (Matching Screenshot) */}
+                              <td className="px-3 py-2 text-center">
+                                {picked > 0 ? (
+                                  <span className="inline-flex items-center justify-center min-w-8 px-2 py-0.5 rounded-[4px] border border-[#86EFAC] text-[#15803D] bg-[#F0FDF4]/50 text-[11px] font-medium tabular-nums">
+                                    {picked}
+                                  </span>
+                                ) : (
+                                  <span className="text-[#9CA3AF] tabular-nums">0</span>
+                                )}
+                              </td>
+                              {/* Red Outlined Variance / Remaining Box (Matching Screenshot) */}
+                              <td className="px-3 py-2 text-center">
+                                {diff !== 0 ? (
+                                  <span className="inline-flex items-center justify-center min-w-8 px-2 py-0.5 rounded-[4px] border border-[#FCA5A5] text-[#B91C1C] bg-[#FEF2F2]/50 text-[11px] font-medium tabular-nums">
+                                    {diff}
+                                  </span>
+                                ) : (
+                                  <span className="text-[#9CA3AF] tabular-nums">0</span>
+                                )}
+                              </td>
+                              {canViewFinance && (
+                                <>
+                                  <td className="px-3 py-2 text-end tabular-nums text-[11px]">
+                                    <FinancialCell value={line.unit_price} canView={canViewFinance} />
+                                  </td>
+                                  <td className="px-3 py-2 text-end tabular-nums text-[11px] font-medium">
+                                    <FinancialCell value={line.line_total} canView={canViewFinance} />
+                                  </td>
+                                </>
+                              )}
                             </tr>
-                          )}
-                        </React.Fragment>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-            <PaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} lang={lang} />
-          </div>
-        </div>
-      ) : (
-        /* SECONDARY TAB: Preserved Warehouse Receiving, Customer Handover & Shipping Queues */
-        <div className="space-y-4 w-full">
-          <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl p-3 flex items-center justify-between gap-3">
-            <select
-              value={queueStatusFilter}
-              onChange={(e) => setQueueStatusFilter(e.target.value)}
-              className="px-3 py-1.5 text-xs border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A]"
-            >
-              <option value="All">{lang === 'ar' ? 'جميع الحالات' : 'All Statuses'}</option>
-              <option value="Approved">Approved</option>
-              <option value="Allocated">Allocated</option>
-              <option value="Picking In Progress">Picking In Progress</option>
-              <option value="Picked">Picked</option>
-              <option value="Packing In Progress">Packing In Progress</option>
-              <option value="Ready to Ship">Ready to Ship</option>
-              <option value="Shipped">Shipped</option>
-              <option value="Delivered">Delivered</option>
-              <option value="Received">Received</option>
-              <option value="On Hold">On Hold</option>
-            </select>
-          </div>
-
-          {/* SECTION 1: Warehouse Receiving */}
-          <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
-            <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold text-[#0F172A]">{t.secWarehouseReceiving}</h2>
-                <p className="text-[11px] text-[#64748B]">
-                  {lang === 'ar' ? 'استلام الموردين وأوامر التوريد للمخازن' : 'Supplier purchase receipts & inbound warehouse putaway'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => exportRowsToCsv('warehouse_receiving.csv', receiving)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#E5E7EB] rounded-lg hover:bg-[#F8FAFC]"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>CSV</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('purchasing')}
-                  className="px-2.5 py-1 text-xs font-medium text-[#2563EB] hover:underline"
-                >
-                  {lang === 'ar' ? 'فتح الاستلام' : 'Open Receiving'}
-                </button>
-              </div>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-start">
-                <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
-                  <tr>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.invoiceNo}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المورد / الشريك' : 'Supplier / Source'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.date}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.warehouse}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المستلم' : 'Received Qty'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المتبقي' : 'Pending Qty'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.status}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المسؤول' : 'Responsible'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.amount}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
-                  {receiving.length === 0 ? (
-                    <tr><td colSpan={9} className="px-4 py-6 text-center text-[#64748B]">{t.noRecords}</td></tr>
-                  ) : (
-                    receiving.map((r) => (
-                      <tr key={String(r.id)} className="hover:bg-[#F8FAFC]">
-                        <td className="px-4 py-3 font-mono font-medium text-[#0F172A]">{String(r.invoice_ref)}</td>
-                        <td className="px-4 py-3 text-[#0F172A]">{lang === 'ar' ? String(r.partner_name_ar) : String(r.partner_name)}</td>
-                        <td className="px-4 py-3 tabular-nums text-[#64748B]">{String(r.received_date)}</td>
-                        <td className="px-4 py-3 text-[#0F172A]">{String(r.warehouse_id)}</td>
-                        <td className="px-4 py-3 tabular-nums font-medium">{String(r.received_qty)}</td>
-                        <td className="px-4 py-3 tabular-nums font-medium">{String(r.pending_qty)}</td>
-                        <td className="px-4 py-3"><StatusIndicator status={String(r.receiving_status)} /></td>
-                        <td className="px-4 py-3 text-[#64748B]">{String(r.responsible_user)}</td>
-                        <td className="px-4 py-3"><FinancialCell value={r.total_amount} canView={canViewFinance} /></td>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                ) : detailTab === 'picking' ? (
+                  <table className="w-full text-xs text-start border-collapse">
+                    <thead className="border-b border-[#E5E7EB] text-[#1F2937]">
+                      <tr>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'رقم التجهيز' : 'Pick #'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.warehouse}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.status}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المُجهز' : 'Picker'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'تاريخ الإنشاء' : 'Created'}</th>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          {/* SECTION 2: Customer Warehouse Handover */}
-          <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
-            <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold text-[#0F172A]">{t.secCustomerHandover}</h2>
-                <p className="text-[11px] text-[#64748B]">
-                  {lang === 'ar' ? 'تسليم مخزن العميل والاستلام المباشر من المستودع' : 'Direct customer warehouse deliveries & pickup handovers'}
-                </p>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9]">
+                      {detailPickingOrders.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-8 text-center text-[#6B7280]">{t.noRecords}</td>
+                        </tr>
+                      ) : (
+                        detailPickingOrders.map((pk) => (
+                          <tr key={String(pk.id)} className="hover:bg-[#F9FAFB]">
+                            <td className="px-3 py-2 font-mono font-medium text-[#111827]">{String(pk.picking_number)}</td>
+                            <td className="px-3 py-2 font-mono text-[#6B7280]">{String(pk.warehouse_id)}</td>
+                            <td className="px-3 py-2"><StatusIndicator status={String(pk.status)} /></td>
+                            <td className="px-3 py-2 text-[#374151]">{String(pk.assigned_picker_name || '—')}</td>
+                            <td className="px-3 py-2 tabular-nums text-[#6B7280]">{String(pk.created_at || '—')}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                ) : detailTab === 'history' ? (
+                  <table className="w-full text-xs text-start border-collapse">
+                    <thead className="border-b border-[#E5E7EB] text-[#1F2937]">
+                      <tr>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'التوقيت' : 'Timestamp'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الانتقال' : 'Transition'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'بواسطة' : 'Actor'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'السبب' : 'Reason'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9]">
+                      {detailHistory.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="px-4 py-8 text-center text-[#6B7280]">{t.noRecords}</td>
+                        </tr>
+                      ) : (
+                        detailHistory.map((h) => (
+                          <tr key={String(h.id)} className="hover:bg-[#F9FAFB]">
+                            <td className="px-3 py-2 tabular-nums text-[#6B7280]">{String(h.changed_at)}</td>
+                            <td className="px-3 py-2 font-medium text-[#111827]">
+                              {String(h.from_status || '—')} → {String(h.to_status)}
+                            </td>
+                            <td className="px-3 py-2 text-[#374151]">{String(h.changed_by_name)}</td>
+                            <td className="px-3 py-2 text-[#6B7280]">{String(h.reason || '—')}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                ) : (
+                  <table className="w-full text-xs text-start border-collapse">
+                    <thead className="border-b border-[#E5E7EB] text-[#1F2937]">
+                      <tr>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'وقت الطباعة' : 'Printed At'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المستند' : 'Document'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المرجع' : 'Ref #'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الإصدار' : 'Version'}</th>
+                        <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'بواسطة' : 'Printed By'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9]">
+                      {detailPrintHistory.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-8 text-center text-[#6B7280]">{t.noRecords}</td>
+                        </tr>
+                      ) : (
+                        detailPrintHistory.map((p) => (
+                          <tr key={String(p.id)} className="hover:bg-[#F9FAFB]">
+                            <td className="px-3 py-2 tabular-nums text-[#6B7280]">{String(p.printed_at)}</td>
+                            <td className="px-3 py-2 text-[#111827]">{String(p.document_type)}</td>
+                            <td className="px-3 py-2 font-mono text-[#374151]">{String(p.reference_number)}</td>
+                            <td className="px-3 py-2 font-mono text-[#6B7280]">v{String(p.document_version || 1)}</td>
+                            <td className="px-3 py-2 text-[#374151]">{String(p.printed_by_name)}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                )}
               </div>
+
+              {/* Clean Footer Action Strip (Matching Bottom Bar in Screenshot) */}
+              <div className="no-print px-4 py-2 border-t border-[#E5E7EB] bg-[#FAFAFA] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-[#374151] select-none">
+                  <input
+                    type="checkbox"
+                    checked={showVarianceOnly}
+                    onChange={(e) => setShowVarianceOnly(e.target.checked)}
+                    className="accent-[#EAB308]"
+                  />
+                  <span>{lang === 'ar' ? 'إظهار الفروقات فقط' : 'Show variances only'}</span>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="px-3 py-1 rounded bg-[#FFFFFF] border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[#1F2937] font-medium transition-colors"
+                  >
+                    Print
+                  </button>
+                  {focusedOrderSummary && (
+                    <button
+                      type="button"
+                      onClick={() => onInspectOrder(String(focusedOrderSummary.id))}
+                      className="px-3 py-1 rounded bg-[#FFFFFF] border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[#1F2937] font-medium transition-colors"
+                    >
+                      {lang === 'ar' ? 'فتح السجل الكامل' : 'Open Full Record'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          /* SECONDARY TAB: Warehouse Receiving, Customer Handover & 3PL Shipping Queues */
+          <div className="p-4 space-y-4 w-full">
+            <div className="no-print flex items-center justify-between gap-3">
+              <select
+                value={queueStatusFilter}
+                onChange={(e) => setQueueStatusFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF] text-[#1F2937]"
+              >
+                <option value="All">{lang === 'ar' ? 'جميع الحالات' : 'All Statuses'}</option>
+                {['Approved', 'Allocated', 'Picking In Progress', 'Picked', 'Packing In Progress', 'Ready to Ship', 'Shipped', 'Delivered', 'Received', 'On Hold'].map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
               <button
                 type="button"
-                onClick={() => exportRowsToCsv('customer_handover.csv', handover)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#E5E7EB] rounded-lg hover:bg-[#F8FAFC]"
+                onClick={loadAll}
+                className="px-3 py-1.5 text-xs rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] font-medium"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>CSV</span>
+                {t.refresh}
               </button>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-start">
-                <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
-                  <tr>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.orderNo}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.customer}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.warehouse}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'حالة التجهيز' : 'Picking State'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'حالة التسليم' : 'Order Status'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الموظف / المشرف' : 'Staff / Supervisor'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.amount}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
-                  {handover.length === 0 ? (
-                    <tr><td colSpan={8} className="px-4 py-6 text-center text-[#64748B]">{t.noRecords}</td></tr>
-                  ) : (
-                    handover.map((row) => (
-                      <tr key={String(row.id)} className="hover:bg-[#F8FAFC]">
-                        <td className="px-4 py-3 font-mono font-semibold text-[#2563EB]">
-                          <button type="button" onClick={() => onInspectOrder(String(row.id))} className="hover:underline">
-                            {String(row.order_number)}
-                          </button>
-                        </td>
-                        <td className="px-4 py-3 text-[#0F172A]">{lang === 'ar' ? String(row.customer_name_ar) : String(row.customer_name)}</td>
-                        <td className="px-4 py-3 text-[#64748B]">{String(row.warehouse_id)}</td>
-                        <td className="px-4 py-3"><StatusIndicator status={String(row.picking_status)} /></td>
-                        <td className="px-4 py-3"><StatusIndicator status={String(row.delivery_status)} /></td>
-                        <td className="px-4 py-3 text-[#64748B]">{String(row.employee_name)} · {String(row.supervisor_name)}</td>
-                        <td className="px-4 py-3"><FinancialCell value={row.total_amount} canView={canViewFinance} /></td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-1.5">
-                            <button type="button" onClick={() => onInspectOrder(String(row.id))} className="p-1.5 border border-[#E5E7EB] rounded-md hover:bg-[#F8FAFC]">
-                              <Eye className="w-3.5 h-3.5 text-[#0F172A]" />
-                            </button>
-                            <button type="button" onClick={() => onPrintOrder(String(row.order_number), 'delivery_note')} className="p-1.5 border border-[#E5E7EB] rounded-md hover:bg-[#F8FAFC]">
-                              <Printer className="w-3.5 h-3.5 text-[#0F172A]" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
 
-          {/* SECTION 3: Shipping Companies */}
-          <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl overflow-hidden w-full">
-            <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold text-[#0F172A]">{t.secShippingCompanies}</h2>
-                <p className="text-[11px] text-[#64748B]">
-                  {lang === 'ar' ? 'بوالص الشحن الخارجي وشركات النقل والتحميل' : '3PL carriers, Bill of Lading (BOL), carton loading & dispatch status'}
-                </p>
+            {/* 1. Warehouse Receiving */}
+            <section className="border border-[#E5E7EB] rounded-lg overflow-hidden w-full">
+              <div className="px-4 py-2.5 border-b border-[#E5E7EB] flex items-center justify-between bg-[#FAFAFA]">
+                <h2 className="text-xs font-semibold text-[#111827]">{t.secWarehouseReceiving}</h2>
+                <div className="no-print flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => exportRowsToCsv('warehouse_receiving.csv', receiving)}
+                    className="px-2.5 py-1 text-[11px] rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937]"
+                  >
+                    CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('purchasing')}
+                    className="px-2.5 py-1 text-[11px] font-medium text-[#1D4ED8] hover:underline"
+                  >
+                    {lang === 'ar' ? 'فتح الاستلام' : 'Open Receiving'}
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => exportRowsToCsv('shipping_companies.csv', shipping)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#E5E7EB] rounded-lg hover:bg-[#F8FAFC]"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>CSV</span>
-              </button>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-start">
-                <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E5E7EB]">
-                  <tr>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.orderNo}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'شركة الشحن' : 'Carrier'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'بوليصة / تتبع' : 'BOL / Shipment'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.customer}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الطرود' : 'Cartons'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'حالة التحميل' : 'Dispatch Status'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'حالة التسليم' : 'Order Status'}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.amount}</th>
-                    <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.actions}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
-                  {shipping.length === 0 ? (
-                    <tr><td colSpan={9} className="px-4 py-6 text-center text-[#64748B]">{t.noRecords}</td></tr>
-                  ) : (
-                    shipping.map((row) => (
-                      <tr key={String(row.id)} className="hover:bg-[#F8FAFC]">
-                        <td className="px-4 py-3 font-mono font-semibold text-[#2563EB]">
-                          <button type="button" onClick={() => onInspectOrder(String(row.id))} className="hover:underline">
-                            {String(row.order_number)}
-                          </button>
-                        </td>
-                        <td className="px-4 py-3 font-medium text-[#0F172A]">{String(row.shipping_company)}</td>
-                        <td className="px-4 py-3 font-mono text-[#64748B]">{String(row.bol_number)} · {String(row.shipment_number)}</td>
-                        <td className="px-4 py-3 text-[#0F172A]">{lang === 'ar' ? String(row.customer_name_ar) : String(row.customer_name)}</td>
-                        <td className="px-4 py-3 tabular-nums font-medium">{String(row.total_cartons)}</td>
-                        <td className="px-4 py-3"><StatusIndicator status={String(row.loading_status)} /></td>
-                        <td className="px-4 py-3"><StatusIndicator status={String(row.delivery_status)} /></td>
-                        <td className="px-4 py-3"><FinancialCell value={row.total_amount} canView={canViewFinance} /></td>
-                        <td className="px-4 py-3">
-                          <button type="button" onClick={() => onPrintOrder(String(row.order_number), 'bill_of_lading')} className="p-1.5 border border-[#E5E7EB] rounded-md hover:bg-[#F8FAFC]">
-                            <Printer className="w-3.5 h-3.5 text-[#0F172A]" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-      )}
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-start">
+                  <thead className="border-b border-[#E5E7EB] text-[#1F2937] bg-[#FFFFFF]">
+                    <tr>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.invoiceNo}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المورد' : 'Supplier'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.date}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.warehouse}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المستلم' : 'Received'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المتبقي' : 'Pending'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.status}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'المسؤول' : 'Responsible'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.amount}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9]">
+                    {receiving.length === 0 ? (
+                      <tr><td colSpan={9} className="px-4 py-6 text-center text-[#6B7280]">{t.noRecords}</td></tr>
+                    ) : (
+                      receiving.map((r) => (
+                        <tr key={String(r.id)} className="hover:bg-[#F9FAFB]">
+                          <td className="px-3 py-2 font-mono font-medium text-[#111827]">{String(r.invoice_ref)}</td>
+                          <td className="px-3 py-2 text-[#1F2937]">{lang === 'ar' ? String(r.partner_name_ar) : String(r.partner_name)}</td>
+                          <td className="px-3 py-2 tabular-nums text-[#6B7280]">{String(r.received_date)}</td>
+                          <td className="px-3 py-2 font-mono text-[#4B5563]">{String(r.warehouse_id)}</td>
+                          <td className="px-3 py-2 tabular-nums font-medium">{String(r.received_qty)}</td>
+                          <td className="px-3 py-2 tabular-nums font-medium">{String(r.pending_qty)}</td>
+                          <td className="px-3 py-2"><StatusIndicator status={String(r.receiving_status)} /></td>
+                          <td className="px-3 py-2 text-[#6B7280]">{String(r.responsible_user)}</td>
+                          <td className="px-3 py-2"><FinancialCell value={r.total_amount} canView={canViewFinance} /></td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* 2. Customer Warehouse Handover */}
+            <section className="border border-[#E5E7EB] rounded-lg overflow-hidden w-full">
+              <div className="px-4 py-2.5 border-b border-[#E5E7EB] flex items-center justify-between bg-[#FAFAFA]">
+                <h2 className="text-xs font-semibold text-[#111827]">{t.secCustomerHandover}</h2>
+                <button
+                  type="button"
+                  onClick={() => exportRowsToCsv('customer_handover.csv', handover)}
+                  className="no-print px-2.5 py-1 text-[11px] rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937]"
+                >
+                  CSV
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-start">
+                  <thead className="border-b border-[#E5E7EB] text-[#1F2937] bg-[#FFFFFF]">
+                    <tr>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.orderNo}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.customer}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.warehouse}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'حالة التجهيز' : 'Picking'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الحالة' : 'Status'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الموظف / المشرف' : 'Staff / Supervisor'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.amount}</th>
+                      <th className="no-print px-3 py-2 text-end font-semibold text-[11px]">{t.actions}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9]">
+                    {handover.length === 0 ? (
+                      <tr><td colSpan={8} className="px-4 py-6 text-center text-[#6B7280]">{t.noRecords}</td></tr>
+                    ) : (
+                      handover.map((row) => (
+                        <tr key={String(row.id)} className="hover:bg-[#F9FAFB]">
+                          <td className="px-3 py-2 font-mono font-semibold text-[#1D4ED8]">
+                            <button type="button" onClick={() => onInspectOrder(String(row.id))} className="hover:underline">
+                              {String(row.order_number)}
+                            </button>
+                          </td>
+                          <td className="px-3 py-2 text-[#1F2937]">{lang === 'ar' ? String(row.customer_name_ar) : String(row.customer_name)}</td>
+                          <td className="px-3 py-2 font-mono text-[#6B7280]">{String(row.warehouse_id)}</td>
+                          <td className="px-3 py-2"><StatusIndicator status={String(row.picking_status)} /></td>
+                          <td className="px-3 py-2"><StatusIndicator status={String(row.delivery_status)} /></td>
+                          <td className="px-3 py-2 text-[#6B7280]">{String(row.employee_name)} · {String(row.supervisor_name)}</td>
+                          <td className="px-3 py-2"><FinancialCell value={row.total_amount} canView={canViewFinance} /></td>
+                          <td className="no-print px-3 py-2 text-end space-x-1 rtl:space-x-reverse">
+                            <button type="button" onClick={() => onInspectOrder(String(row.id))} className="px-2 py-0.5 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[11px]">
+                              {t.inspect}
+                            </button>
+                            <button type="button" onClick={() => onPrintOrder(String(row.order_number), 'delivery_note')} className="px-2 py-0.5 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[11px]">
+                              Print
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* 3. Shipping Companies */}
+            <section className="border border-[#E5E7EB] rounded-lg overflow-hidden w-full">
+              <div className="px-4 py-2.5 border-b border-[#E5E7EB] flex items-center justify-between bg-[#FAFAFA]">
+                <h2 className="text-xs font-semibold text-[#111827]">{t.secShippingCompanies}</h2>
+                <button
+                  type="button"
+                  onClick={() => exportRowsToCsv('shipping_companies.csv', shipping)}
+                  className="no-print px-2.5 py-1 text-[11px] rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937]"
+                >
+                  CSV
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-start">
+                  <thead className="border-b border-[#E5E7EB] text-[#1F2937] bg-[#FFFFFF]">
+                    <tr>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.orderNo}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'شركة الشحن' : 'Carrier'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'بوليصة / تتبع' : 'BOL / Shipment'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.customer}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الطرود' : 'Cartons'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'التحميل' : 'Dispatch'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{lang === 'ar' ? 'الحالة' : 'Status'}</th>
+                      <th className="px-3 py-2 text-start font-semibold text-[11px]">{t.amount}</th>
+                      <th className="no-print px-3 py-2 text-end font-semibold text-[11px]">{t.actions}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9]">
+                    {shipping.length === 0 ? (
+                      <tr><td colSpan={9} className="px-4 py-6 text-center text-[#6B7280]">{t.noRecords}</td></tr>
+                    ) : (
+                      shipping.map((row) => (
+                        <tr key={String(row.id)} className="hover:bg-[#F9FAFB]">
+                          <td className="px-3 py-2 font-mono font-semibold text-[#1D4ED8]">
+                            <button type="button" onClick={() => onInspectOrder(String(row.id))} className="hover:underline">
+                              {String(row.order_number)}
+                            </button>
+                          </td>
+                          <td className="px-3 py-2 font-medium text-[#1F2937]">{String(row.shipping_company)}</td>
+                          <td className="px-3 py-2 font-mono text-[#6B7280]">{String(row.bol_number)} · {String(row.shipment_number)}</td>
+                          <td className="px-3 py-2 text-[#1F2937]">{lang === 'ar' ? String(row.customer_name_ar) : String(row.customer_name)}</td>
+                          <td className="px-3 py-2 tabular-nums font-medium">{String(row.total_cartons)}</td>
+                          <td className="px-3 py-2"><StatusIndicator status={String(row.loading_status)} /></td>
+                          <td className="px-3 py-2"><StatusIndicator status={String(row.delivery_status)} /></td>
+                          <td className="px-3 py-2"><FinancialCell value={row.total_amount} canView={canViewFinance} /></td>
+                          <td className="no-print px-3 py-2 text-end">
+                            <button type="button" onClick={() => onPrintOrder(String(row.order_number), 'bill_of_lading')} className="px-2 py-0.5 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[11px]">
+                              Print
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        )}
+      </div>
 
       {/* Bulk Pre-Execution Validation Modal */}
       {bulkValidationModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4">
           <div className="w-full max-w-lg bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg overflow-hidden text-xs">
-            <div className="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#172033]">{bulkValidationModal.label}</h3>
-              <button type="button" onClick={() => setBulkValidationModal(null)}>
-                <X className="w-4 h-4 text-[#64748B]" />
+            <div className="px-5 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#111827]">{bulkValidationModal.label}</h3>
+              <button type="button" onClick={() => setBulkValidationModal(null)} className="text-[#6B7280] hover:text-[#111827]">
+                {t.close}
               </button>
             </div>
             <div className="p-5 space-y-4 max-h-[70vh] overflow-y-auto">
               <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 rounded border border-green-200 bg-green-50">
-                  <div className="text-[#16A34A] font-semibold">
+                <div className="p-3 rounded border border-[#BBF7D0] bg-[#F0FDF4]">
+                  <div className="text-[#15803D] font-semibold">
                     {lang === 'ar' ? 'طلبات صالحة للتنفيذ' : 'Eligible Orders'}
                   </div>
-                  <div className="text-xl font-bold text-[#16A34A] tabular-nums mt-0.5">
+                  <div className="text-xl font-bold text-[#15803D] tabular-nums mt-0.5">
                     {bulkValidationModal.eligible.length}
                   </div>
                 </div>
-                <div className="p-3 rounded border border-red-200 bg-red-50">
-                  <div className="text-[#DC2626] font-semibold">
-                    {lang === 'ar' ? 'طلبات محجوبة (بسبب الصلاحية/الحالة)' : 'Blocked Orders'}
+                <div className="p-3 rounded border border-[#FECACA] bg-[#FEF2F2]">
+                  <div className="text-[#B91C1C] font-semibold">
+                    {lang === 'ar' ? 'طلبات محجوبة' : 'Blocked Orders'}
                   </div>
-                  <div className="text-xl font-bold text-[#DC2626] tabular-nums mt-0.5">
+                  <div className="text-xl font-bold text-[#B91C1C] tabular-nums mt-0.5">
                     {bulkValidationModal.blocked.length}
                   </div>
                 </div>
@@ -1643,10 +1778,10 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
 
               {bulkValidationModal.eligible.length > 0 && (
                 <div>
-                  <div className="font-semibold text-[#172033] mb-1">
+                  <div className="font-semibold text-[#111827] mb-1">
                     {lang === 'ar' ? 'سيتم التنفيذ على:' : 'Will execute on:'}
                   </div>
-                  <div className="font-mono text-[#16A34A] bg-[#F7F8FA] border border-[#E5E7EB] rounded p-2">
+                  <div className="font-mono text-[#15803D] bg-[#F9FAFB] border border-[#E5E7EB] rounded p-2">
                     {bulkValidationModal.eligible.map((e) => e.orderNumber).join(', ')}
                   </div>
                 </div>
@@ -1654,22 +1789,21 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
 
               {bulkValidationModal.blocked.length > 0 && (
                 <div>
-                  <div className="font-semibold text-[#DC2626] mb-1 flex items-center gap-1">
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                    <span>{lang === 'ar' ? 'أسباب الرفض الصريحة:' : 'Explicit Block Reasons (will NOT bypass):'}</span>
+                  <div className="font-semibold text-[#B91C1C] mb-1">
+                    {lang === 'ar' ? 'أسباب الرفض:' : 'Block Reasons:'}
                   </div>
                   <div className="border border-[#E5E7EB] rounded divide-y divide-[#E5E7EB]">
                     {bulkValidationModal.blocked.map((b) => (
                       <div key={b.orderId} className="px-3 py-2 flex items-start justify-between gap-2">
-                        <span className="font-mono font-semibold text-[#172033]">{b.orderNumber}</span>
-                        <span className="text-[#DC2626] text-end">{b.reason}</span>
+                        <span className="font-mono font-semibold text-[#111827]">{b.orderNumber}</span>
+                        <span className="text-[#B91C1C] text-end">{b.reason}</span>
                       </div>
                     ))}
                   </div>
                 </div>
               )}
             </div>
-            <div className="px-5 py-3 border-t border-[#E5E7EB] flex justify-end gap-2 bg-[#F7F8FA]">
+            <div className="px-5 py-3 border-t border-[#E5E7EB] flex justify-end gap-2 bg-[#FAFAFA]">
               <button
                 type="button"
                 onClick={() => setBulkValidationModal(null)}
@@ -1681,11 +1815,11 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                 type="button"
                 disabled={bulkValidationModal.eligible.length === 0}
                 onClick={executeValidatedBulkAction}
-                className="px-4 py-1.5 rounded bg-[#2563EB] text-white font-medium disabled:opacity-40"
+                className="px-4 py-1.5 rounded bg-[#1F2937] text-white font-medium hover:bg-[#111827] disabled:opacity-40"
               >
                 {lang === 'ar'
-                  ? `تنفيذ على (${bulkValidationModal.eligible.length})`
-                  : `Execute on ${bulkValidationModal.eligible.length} Eligible`}
+                  ? `تنفيذ (${bulkValidationModal.eligible.length})`
+                  : `Execute (${bulkValidationModal.eligible.length})`}
               </button>
             </div>
           </div>

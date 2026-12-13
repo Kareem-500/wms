@@ -1,16 +1,17 @@
 import React from 'react';
-import { AlertCircle, CheckCircle2, Clock, PackageCheck, Truck, XCircle } from 'lucide-react';
 
 interface StatusIndicatorProps {
   status: string;
 }
 
+/**
+ * Outlined enterprise rectangular status frame matching the Intekey WMS grid aesthetic.
+ * No scattered icons or decorative pulsing dots — crisp semantic borders + explicit text labels.
+ */
 export const StatusIndicator: React.FC<StatusIndicatorProps> = ({ status }) => {
   const s = (status || '').toLowerCase();
 
-  let colorClass = 'text-[#64748B]';
-  let dotClass = 'bg-[#94A3B8]';
-  let Icon = Clock;
+  let frameClass = 'text-[#6B7280] border-transparent bg-transparent px-0';
 
   if (
     s.includes('delivered') ||
@@ -18,13 +19,15 @@ export const StatusIndicator: React.FC<StatusIndicatorProps> = ({ status }) => {
     s.includes('approved') ||
     s.includes('completed') ||
     s.includes('received') ||
+    s.includes('fully picked') ||
+    s.includes('matched') ||
     s.includes('paid') ||
+    s === 'picked' ||
+    s === 'packed' ||
     s === 'active' ||
     s === 'valid'
   ) {
-    colorClass = 'text-[#16A34A]';
-    dotClass = 'bg-[#16A34A]';
-    Icon = CheckCircle2;
+    frameClass = 'text-[#15803D] border-[#86EFAC] bg-[#F0FDF4]/60 px-2';
   } else if (
     s.includes('exception') ||
     s.includes('hold') ||
@@ -35,35 +38,36 @@ export const StatusIndicator: React.FC<StatusIndicatorProps> = ({ status }) => {
     s.includes('excess') ||
     s.includes('duplicate') ||
     s.includes('shortage') ||
+    s.includes('variance') ||
+    s.includes('frozen') ||
+    s.includes('reversed') ||
     s === 'unpaid'
   ) {
-    colorClass = 'text-[#DC2626]';
-    dotClass = 'bg-[#DC2626]';
-    Icon = s.includes('cancel') || s.includes('wrong') ? XCircle : AlertCircle;
+    frameClass = 'text-[#B91C1C] border-[#FCA5A5] bg-[#FEF2F2]/60 px-2';
   } else if (
     s.includes('pending') ||
     s.includes('partially') ||
     s.includes('progress') ||
-    s.includes('warning')
+    s.includes('warning') ||
+    s.includes('tolerance') ||
+    s.includes('open')
   ) {
-    colorClass = 'text-[#D97706]';
-    dotClass = 'bg-[#D97706]';
-    Icon = Clock;
-  } else if (s.includes('ship') || s.includes('dispatch') || s.includes('transit')) {
-    colorClass = 'text-[#2563EB]';
-    dotClass = 'bg-[#2563EB]';
-    Icon = Truck;
-  } else if (s.includes('pack') || s.includes('pick') || s.includes('allocat')) {
-    colorClass = 'text-[#2563EB]';
-    dotClass = 'bg-[#2563EB]';
-    Icon = PackageCheck;
+    frameClass = 'text-[#B45309] border-[#FCD34D] bg-[#FFFBEB]/60 px-2';
+  } else if (
+    s.includes('ship') ||
+    s.includes('dispatch') ||
+    s.includes('transit') ||
+    s.includes('allocat') ||
+    s.includes('ready')
+  ) {
+    frameClass = 'text-[#1D4ED8] border-[#93C5FD] bg-[#EFF6FF]/60 px-2';
   }
 
   return (
-    <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${colorClass}`}>
-      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} aria-hidden="true" />
-      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-      <span>{status}</span>
+    <span
+      className={`inline-flex items-center justify-center rounded-[4px] border py-0.5 text-[11px] leading-tight font-medium whitespace-nowrap ${frameClass}`}
+    >
+      {status || '—'}
     </span>
   );
 };

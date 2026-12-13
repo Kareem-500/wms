@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { Printer, X } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
@@ -44,6 +43,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       .then((res) => setOrder(res.order))
       .catch(() => setOrder(null))
       .finally(() => setLoading(false));
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
   }, [orderId]);
 
   if (!orderId) return null;
@@ -57,21 +61,27 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const calMeta = order?.calendarMeta as Record<string, any> | undefined;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4">
-      <div className="w-full max-w-5xl bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg max-h-[90vh] flex flex-col">
-        <div className="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between gap-2">
+    <div
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-5xl bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg max-h-[90vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-3 border-b border-[#E5E7EB] flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h3 className="text-sm font-bold text-[#172033]">
+            <h3 className="text-sm font-bold text-[#111827]">
               {order ? `${String(order.order_number)} (v${String(order.version)})` : t.loading}
             </h3>
             {order && <StatusIndicator status={String(order.status)} />}
             {order?.picking_status && <StatusIndicator status={String(order.picking_status)} />}
             {calMeta?.isHoliday ? (
-              <span className="text-[11px] font-semibold text-[#DC2626]">
+              <span className="text-[11px] font-semibold text-[#B91C1C]">
                 {String(calMeta.holidayName || 'Holiday')}
               </span>
             ) : calMeta?.isNonWorkingWeekday ? (
-              <span className="text-[11px] font-semibold text-[#D97706]">Non-Working Day</span>
+              <span className="text-[11px] font-semibold text-[#B45309]">Non-Working Day</span>
             ) : null}
           </div>
           <div className="flex items-center gap-2">
@@ -79,14 +89,17 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               <button
                 type="button"
                 onClick={() => onPrintOrder(String(order.order_number), 'sales_order')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#E5E7EB] rounded bg-[#FFFFFF] hover:bg-[#F7F8FA]"
+                className="px-3 py-1 text-xs font-medium rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827]"
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>{lang === 'ar' ? 'طباعة مستندات الطلب' : 'Print Order Docs'}</span>
+                Print
               </button>
             )}
-            <button type="button" onClick={onClose} className="p-1 text-[#64748B] hover:text-[#172033]">
-              <X className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-2.5 py-1 text-xs font-medium rounded text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6]"
+            >
+              {t.close}
             </button>
           </div>
         </div>

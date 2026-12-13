@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { History, Printer, RefreshCw, X } from 'lucide-react';
 import { apiRequest, formatMoney } from '../../services/api';
 import { AuthUser, Language } from '../../types';
 
@@ -38,19 +37,10 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
   onPrinted,
 }) => {
   const [docType, setDocType] = useState(target?.docType || 'sales_order');
-  const [paperSize, setPaperSize] = useState<'A4' | 'A5' | 'Thermal 80mm'>('A4');
-  const [copies, setCopies] = useState(1);
   const [documents, setDocuments] = useState<Array<Record<string, any>>>([]);
   const [skipped, setSkipped] = useState<Array<{ refId: string; reason: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [showHistory, setShowHistory] = useState(false);
-  const [lastPrintBanner, setLastPrintBanner] = useState('');
-
-  // Optional Pro Forma operational fields (kept inline without leaving context)
-  const [newLocation, setNewLocation] = useState('');
-  const [supervisor1, setSupervisor1] = useState('');
-  const [supervisor2, setSupervisor2] = useState('');
 
   const canViewFinance =
     !['Warehouse', 'Packing', 'Shipping'].includes(user.departmentCode) &&
@@ -90,9 +80,12 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
     if (!target) return;
     const safeDoc = !canViewFinance && ['proforma_invoice', 'customer_invoice'].includes(target.docType) ? 'sales_order' : target.docType;
     setDocType(safeDoc);
-    setLastPrintBanner('');
-    setShowHistory(false);
     loadDocuments(safeDoc, target.refs);
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
   }, [target]);
 
   if (!target) return null;
@@ -101,170 +94,94 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
     if (documents.length === 0) return;
     setError('');
     try {
-      const results: Array<{ ref: string; version: number; isReprint: boolean }> = [];
       for (const docData of documents) {
         const orderNum = docData.order?.order_number || docData.referenceNumber;
-        const res = await apiRequest<{ documentVersion: number; isReprint: boolean }>('/print/log', {
+        await apiRequest<{ documentVersion: number; isReprint: boolean }>('/print/log', {
           method: 'POST',
           body: {
             documentType: docType,
             orderNumber: orderNum,
             referenceNumber: String(docData.referenceNumber || orderNum),
-            paperSize,
-            copies,
-            printerName: paperSize === 'Thermal 80mm' ? 'APT-Zebra-Thermal-01' : 'APT-WH-Laser-01',
+            paperSize: 'Browser Default',
+            copies: 1,
+            printerName: 'Browser Print',
           },
         });
-        results.push({ ref: String(docData.referenceNumber || orderNum), version: res.documentVersion, isReprint: res.isReprint });
       }
-      setLastPrintBanner(
-        results.map((r) => `${r.ref} (${r.isReprint ? `Reprint v${r.version}` : 'Original v1'})`).join(' · ')
-      );
-      await loadDocuments(docType, target.refs);
       onPrinted?.();
-      window.print();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Print log error');
+    } catch {
+      // Allow browser print even if audit log fails offline
     }
+    window.print();
   };
 
-  const paperWidthClass =
-    paperSize === 'Thermal 80mm'
-      ? 'max-w-[80mm] print-paper-thermal text-[11px]'
-      : paperSize === 'A5'
-      ? 'max-w-[148mm] print-paper-a5 text-xs'
-      : 'max-w-[210mm] print-paper-a4 text-xs';
-
-  const combinedHistory = documents.flatMap((d) => (d.printHistory || []) as Array<Record<string, any>>);
+  const paperWidthClass = 'max-w-[210mm] text-xs';
+  const showHistory = false;
+  const combinedHistory: Array<Record<string, any>> = [];
+  const paperSize = '';
+  const newLocation = '';
+  const supervisor1 = '';
+  const supervisor2 = '';
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3">
-      <div className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden shadow-xl">
-        {/* Top Modal Header */}
-        <div className="no-print px-5 py-3.5 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2 bg-[#F7F8FA]">
-          <div className="flex items-center gap-2">
-            <Printer className="w-4 h-4 text-[#2563EB]" />
-            <div>
-              <h2 className="text-sm font-bold text-[#172033]">
-                {lang === 'ar' ? 'الطباعة السياقية للمستند' : 'Contextual Document Print'}
-                {target.refs.length > 1 ? ` (${target.refs.length} ${lang === 'ar' ? 'طلبات' : 'orders'})` : ` — ${target.titleHint || target.refs[0]}`}
-              </h2>
-              <p className="text-[11px] text-[#64748B]">
-                {lang === 'ar'
-                  ? 'تصميم موفر للحبر بالأبيض والأسود مع تتبع الإصدارات وإعادة الطباعة لكل طلب'
-                  : 'Ink-saving black & white layout · Paper picking/print logs never auto-complete floor picking'}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowHistory((s) => !s)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border rounded ${showHistory ? 'bg-[#172033] text-white border-[#172033]' : 'bg-[#FFFFFF] border-[#E5E7EB]'}`}
-            >
-              <History className="w-3.5 h-3.5" />
-              <span>{lang === 'ar' ? 'سجل الطباعة' : 'Print History'} ({combinedHistory.length})</span>
-            </button>
-            <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-[#E5E7EB]/60 text-[#64748B]">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Controls Bar */}
-        <div className="no-print px-5 py-3 border-b border-[#E5E7EB] bg-[#FFFFFF] flex flex-wrap items-end gap-3 text-xs">
-          <div className="min-w-48">
-            <label className="block font-medium text-[#172033] mb-1">{lang === 'ar' ? 'نوع المستند' : 'Document Type'}</label>
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3"
+      onClick={onClose}
+    >
+      <div
+        className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Clean Zero-Settings Print Header — Direct Browser Print Only */}
+        <div className="no-print px-5 py-3 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2 bg-[#FFFFFF]">
+          <div className="flex items-center gap-3">
             <select
               value={docType}
               onChange={(e) => {
                 setDocType(e.target.value);
                 loadDocuments(e.target.value, target.refs);
               }}
-              className="w-full px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              className="px-2.5 py-1.5 text-xs border border-[#E5E7EB] rounded bg-[#F9FAFB] text-[#111827] font-medium"
             >
               {availableDocs.map((d) => (
                 <option key={d.id} value={d.id}>{lang === 'ar' ? d.ar : d.en}</option>
               ))}
             </select>
+            <span className="text-xs text-[#6B7280] font-mono">
+              {target.refs.length > 1 ? `${target.refs.length} docs` : target.titleHint || target.refs[0]}
+            </span>
           </div>
 
-          <div>
-            <label className="block font-medium text-[#172033] mb-1">{lang === 'ar' ? 'مقاس الورق' : 'Paper Size'}</label>
-            <select
-              value={paperSize}
-              onChange={(e) => setPaperSize(e.target.value as typeof paperSize)}
-              className="px-2.5 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={documents.length === 0 || loading}
+              onClick={handlePrintNow}
+              className="px-4 py-1.5 text-xs rounded bg-[#1F2937] text-white font-medium hover:bg-[#111827] disabled:opacity-40"
             >
-              <option value="A4">A4 (210mm)</option>
-              <option value="A5">A5 (148mm)</option>
-              <option value="Thermal 80mm">Thermal 80mm</option>
-            </select>
+              Print
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 text-xs rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] font-medium"
+            >
+              {lang === 'ar' ? 'إغلاق' : 'Close'}
+            </button>
           </div>
-
-          <div>
-            <label className="block font-medium text-[#172033] mb-1">{lang === 'ar' ? 'النسخ' : 'Copies'}</label>
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={copies}
-              onChange={(e) => setCopies(Math.max(1, Number(e.target.value)))}
-              className="w-16 px-2.5 py-1.5 border border-[#E5E7EB] rounded tabular-nums"
-            />
-          </div>
-
-          {docType === 'proforma_invoice' && (
-            <>
-              <div>
-                <label className="block font-medium text-[#172033] mb-1">New Location</label>
-                <input type="text" value={newLocation} onChange={(e) => setNewLocation(e.target.value)} placeholder="Anshas Gate 2" className="px-2 py-1.5 border border-[#E5E7EB] rounded w-32" />
-              </div>
-              <div>
-                <label className="block font-medium text-[#172033] mb-1">Supervisor 1</label>
-                <input type="text" value={supervisor1} onChange={(e) => setSupervisor1(e.target.value)} placeholder="Supervisor 1" className="px-2 py-1.5 border border-[#E5E7EB] rounded w-28" />
-              </div>
-              <div>
-                <label className="block font-medium text-[#172033] mb-1">Supervisor 2</label>
-                <input type="text" value={supervisor2} onChange={(e) => setSupervisor2(e.target.value)} placeholder="Supervisor 2" className="px-2 py-1.5 border border-[#E5E7EB] rounded w-28" />
-              </div>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => loadDocuments(docType, target.refs)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 border border-[#E5E7EB] rounded bg-[#F7F8FA] hover:bg-[#E5E7EB]/60 font-medium"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{lang === 'ar' ? 'تحديث' : 'Reload'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={documents.length === 0 || loading}
-            onClick={handlePrintNow}
-            className="ms-auto inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-[#2563EB] text-white font-medium hover:bg-blue-700 disabled:opacity-40"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>{lang === 'ar' ? 'طباعة وتسجيل' : 'Print & Record'}</span>
-          </button>
         </div>
 
-        {/* Alerts & Status Banners */}
-        <div className="no-print px-5 space-y-2 pt-2">
-          {error && <div className="p-2.5 rounded border border-red-200 bg-red-50 text-xs text-[#DC2626]">{error}</div>}
-          {lastPrintBanner && (
-            <div className="p-2.5 rounded border border-emerald-200 bg-emerald-50 text-xs text-emerald-800">
-              {lang === 'ar' ? 'تم تسجيل الطباعة:' : 'Recorded Print Job:'} {lastPrintBanner}
-            </div>
-          )}
-          {skipped.length > 0 && (
-            <div className="p-2.5 rounded border border-amber-200 bg-amber-50 text-xs text-amber-800">
-              {skipped.map((s) => `${s.refId}: ${s.reason}`).join(' | ')}
-            </div>
-          )}
-        </div>
+        {/* Alerts */}
+        {(error || skipped.length > 0) && (
+          <div className="no-print px-5 space-y-2 pt-2">
+            {error && <div className="p-2.5 rounded border border-[#FCA5A5] bg-[#FEF2F2] text-xs text-[#B91C1C]">{error}</div>}
+            {skipped.length > 0 && (
+              <div className="p-2.5 rounded border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E]">
+                {skipped.map((s) => `${s.refId}: ${s.reason}`).join(' | ')}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Main Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-5 bg-[#F7F8FA] space-y-6">

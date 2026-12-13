@@ -1,36 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeftRight,
-  BarChart3,
-  Bell,
-  Boxes,
-  Building2,
-  CheckSquare,
-  ChevronDown,
-  ClipboardCheck,
-  DatabaseBackup,
-  FileSpreadsheet,
-  Globe,
-  KeyRound,
-  LayoutDashboard,
-  LogOut,
-  MapPin,
-  Menu,
-  Package,
-  PackageCheck,
-  RotateCcw,
-  ScanBarcode,
-  Search,
-  Shield,
-  ShoppingBag,
-  ShoppingCart,
-  Truck,
-  Users,
-  Wallet,
-  Warehouse,
-  WifiOff,
-  X,
-} from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { flushOfflineQueue, subscribeOfflineQueue } from '../../services/offlineQueue';
@@ -41,26 +9,29 @@ interface TopbarProps {
   lang: Language;
   onToggleLang: () => void;
   activeModule: NavModule;
+  openTabs: NavModule[];
   onSelectModule: (mod: NavModule) => void;
+  onCloseTab: (mod: NavModule) => void;
   activeWarehouseId: string;
   onWarehouseChange: (whId: string) => void;
   warehouses: Array<{ id: string; code: string; name: string; name_ar: string }>;
-  globalSearch: string;
-  onGlobalSearchChange: (val: string) => void;
+  onDirectPrint: () => void;
   onLogout: () => void;
 }
 
 interface DeptItem {
   id: NavModule;
-  label: string;
-  icon: React.FC<{ className?: string }>;
+  labelEn: string;
+  labelAr: string;
+  shortEn: string;
+  shortAr: string;
   requiredPerm?: string;
 }
 
 interface DeptGroup {
-  id: 'control' | 'sales' | 'warehouse' | 'logistics' | 'admin';
-  label: string;
-  specialtyNote: string;
+  id: 'workspace' | 'documents' | 'warehouse' | 'fulfillment' | 'directory' | 'finance' | 'admin';
+  labelEn: string;
+  labelAr: string;
   items: DeptItem[];
 }
 
@@ -69,17 +40,19 @@ export const Topbar: React.FC<TopbarProps> = ({
   lang,
   onToggleLang,
   activeModule,
+  openTabs,
   onSelectModule,
+  onCloseTab,
   activeWarehouseId,
   onWarehouseChange,
   warehouses,
-  globalSearch,
-  onGlobalSearchChange,
+  onDirectPrint,
   onLogout,
 }) => {
   const t = useTranslation(lang);
-  const [notifOpen, setNotifOpen] = useState(false);
+  const [openDeptDropdown, setOpenDeptDropdown] = useState<string | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifications, setNotifications] = useState<Array<Record<string, unknown>>>([]);
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -88,66 +61,79 @@ export const Topbar: React.FC<TopbarProps> = ({
   const [pwdMsg, setPwdMsg] = useState('');
   const [offlineState, setOfflineState] = useState<{ count: number; online: boolean }>({ count: 0, online: true });
 
-  const notifRef = useRef<HTMLDivElement | null>(null);
-  const profileRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
 
   const hasPerm = (p?: string) => !p || user.permissions.includes(p);
 
   const departmentGroups: DeptGroup[] = useMemo(() => {
     const raw: DeptGroup[] = [
       {
-        id: 'control',
-        label: t.deptControl,
-        specialtyNote: lang === 'ar' ? 'المتابعة المركزية والطلبات' : 'Unified Order Control',
+        id: 'workspace',
+        labelEn: 'Workspace',
+        labelAr: 'سطح العمل',
         items: [
-          { id: 'invoices_all', label: t.navInvoicesAll, icon: FileSpreadsheet },
-          { id: 'dashboard', label: t.navDashboard, icon: LayoutDashboard },
+          { id: 'invoices_all', labelEn: 'Orders & Invoices', labelAr: 'الطلبات والفواتير', shortEn: 'Orders / Invoices', shortAr: 'الطلبات والفواتير' },
+          { id: 'dashboard', labelEn: 'Executive Dashboard', labelAr: 'لوحة المؤشرات', shortEn: 'Dashboard', shortAr: 'المؤشرات' },
         ],
       },
       {
-        id: 'sales',
-        label: t.deptSales,
-        specialtyNote: lang === 'ar' ? 'المبيعات والعملاء والأصناف' : 'Commercial & Catalog',
+        id: 'documents',
+        labelEn: 'Documents',
+        labelAr: 'المستندات',
         items: [
-          { id: 'sales', label: t.navSales, icon: ShoppingCart, requiredPerm: 'orders.read' },
-          { id: 'crm', label: t.navCRM, icon: Users, requiredPerm: 'customers.read' },
-          { id: 'products', label: t.navProducts, icon: Package, requiredPerm: 'products.read' },
+          { id: 'sales', labelEn: 'Sales Orders', labelAr: 'أوامر البيع', shortEn: 'Sales Orders', shortAr: 'أوامر البيع', requiredPerm: 'orders.read' },
+          { id: 'purchasing', labelEn: 'Purchasing & GRN', labelAr: 'المشتريات والاستلام', shortEn: 'Receipts / PO', shortAr: 'المشتريات والاستلام' },
+          { id: 'returns', labelEn: 'Returns & RMA', labelAr: 'المرتجعات (RMA)', shortEn: 'Returns', shortAr: 'المرتجعات' },
         ],
       },
       {
         id: 'warehouse',
-        label: t.deptWarehouses,
-        specialtyNote: lang === 'ar' ? 'العمليات ومستودعات أنشاص 1–4' : 'Operations & Anshas 1–4',
+        labelEn: 'Warehouse',
+        labelAr: 'المستودع',
         items: [
-          { id: 'operations', label: t.navOperations, icon: ClipboardCheck, requiredPerm: 'operations.review' },
-          { id: 'warehouses_workspace', label: t.navWarehousesWorkspace, icon: Building2, requiredPerm: 'warehouse.read' },
-          { id: 'picking', label: t.navPicking, icon: PackageCheck, requiredPerm: 'warehouse.read' },
-          { id: 'inventory', label: t.navInventory, icon: Boxes, requiredPerm: 'warehouse.read' },
-          { id: 'wms', label: t.navWMS, icon: MapPin, requiredPerm: 'warehouse.read' },
-          { id: 'transfers', label: t.navTransfers, icon: ArrowLeftRight, requiredPerm: 'warehouse.read' },
+          { id: 'inventory', labelEn: 'Inventory & Ledger', labelAr: 'المخزون والدفتر', shortEn: 'Inventory', shortAr: 'المخزون', requiredPerm: 'warehouse.read' },
+          { id: 'wms', labelEn: 'Bins & Cycle Count', labelAr: 'المواقع والجرد', shortEn: 'Bins / Audit', shortAr: 'المواقع والجرد', requiredPerm: 'warehouse.read' },
+          { id: 'warehouses_workspace', labelEn: 'Anshas 1–4 Hubs', labelAr: 'مستودعات أنشاص 1–4', shortEn: 'Anshas 1–4', shortAr: 'أنشاص 1–4', requiredPerm: 'warehouse.read' },
+          { id: 'transfers', labelEn: 'Inter-WH Transfers', labelAr: 'التحويلات المخزنية', shortEn: 'Transfers', shortAr: 'التحويلات', requiredPerm: 'warehouse.read' },
+          { id: 'operations', labelEn: 'Ops Review & FEFO', labelAr: 'مراجعة العمليات', shortEn: 'Ops Control', shortAr: 'مراجعة العمليات', requiredPerm: 'operations.review' },
         ],
       },
       {
-        id: 'logistics',
-        label: t.deptLogistics,
-        specialtyNote: lang === 'ar' ? 'التعبئة والشحن والتسليم والمرتجعات' : 'Fulfillment, 3PL & RMA',
+        id: 'fulfillment',
+        labelEn: 'Logistics',
+        labelAr: 'الشحن والتجهيز',
         items: [
-          { id: 'packing', label: t.navPacking, icon: ScanBarcode, requiredPerm: 'packing.execute' },
-          { id: 'shipping', label: t.navShipping, icon: Truck },
-          { id: 'delivery', label: t.navDelivery, icon: CheckSquare },
-          { id: 'returns', label: t.navReturns, icon: RotateCcw },
-          { id: 'purchasing', label: t.navPurchasing, icon: ShoppingBag },
+          { id: 'picking', labelEn: 'Picking Tasks', labelAr: 'مهام التجهيز', shortEn: 'Picking', shortAr: 'التجهيز', requiredPerm: 'warehouse.read' },
+          { id: 'packing', labelEn: 'Packing & Scan', labelAr: 'التعبئة والباركود', shortEn: 'Packing', shortAr: 'التعبئة', requiredPerm: 'packing.execute' },
+          { id: 'shipping', labelEn: 'Shipping & Dispatch', labelAr: 'الشحن والنقل', shortEn: 'Shipments', shortAr: 'الشحن' },
+          { id: 'delivery', labelEn: 'Delivery & POD', labelAr: 'التسليم (POD)', shortEn: 'Delivery POD', shortAr: 'التسليم' },
+        ],
+      },
+      {
+        id: 'directory',
+        labelEn: 'Directory',
+        labelAr: 'الدليل',
+        items: [
+          { id: 'products', labelEn: 'Item Master & SKUs', labelAr: 'دليل الأصناف', shortEn: 'Items', shortAr: 'الأصناف', requiredPerm: 'products.read' },
+          { id: 'crm', labelEn: 'Customers (CRM)', labelAr: 'دليل العملاء', shortEn: 'Customers', shortAr: 'العملاء', requiredPerm: 'customers.read' },
+        ],
+      },
+      {
+        id: 'finance',
+        labelEn: 'Finance',
+        labelAr: 'المالية',
+        items: [
+          { id: 'finance', labelEn: 'Finance & GL', labelAr: 'الحسابات العامة', shortEn: 'Finance GL', shortAr: 'الحسابات', requiredPerm: 'finance.read' },
+          { id: 'reports', labelEn: 'Reports & Analytics', labelAr: 'التقارير', shortEn: 'Reports', shortAr: 'التقارير', requiredPerm: 'reports.read' },
         ],
       },
       {
         id: 'admin',
-        label: t.deptAdmin,
-        specialtyNote: lang === 'ar' ? 'الحسابات والتقارير والصلاحيات' : 'GL Finance, Reports & RBAC',
+        labelEn: 'Admin',
+        labelAr: 'الإدارة',
         items: [
-          { id: 'finance', label: t.navFinance, icon: Wallet, requiredPerm: 'finance.read' },
-          { id: 'reports', label: t.navReports, icon: BarChart3, requiredPerm: 'reports.read' },
-          { id: 'admin', label: t.navAdmin, icon: Shield, requiredPerm: 'admin.users' },
-          { id: 'settings', label: t.navSettings, icon: DatabaseBackup, requiredPerm: 'admin.users' },
+          { id: 'admin', labelEn: 'Users & RBAC', labelAr: 'المستخدمون والصلاحيات', shortEn: 'Users & RBAC', shortAr: 'المستخدمون', requiredPerm: 'admin.users' },
+          { id: 'settings', labelEn: 'Settings & Backup', labelAr: 'الإعدادات والنسخ', shortEn: 'Settings', shortAr: 'الإعدادات', requiredPerm: 'admin.users' },
         ],
       },
     ];
@@ -158,7 +144,17 @@ export const Topbar: React.FC<TopbarProps> = ({
         items: grp.items.filter((item) => hasPerm(item.requiredPerm)),
       }))
       .filter((grp) => grp.items.length > 0);
-  }, [lang, user.permissions, t]);
+  }, [user.permissions]);
+
+  const allItemsMap = useMemo(() => {
+    const map = new Map<NavModule, DeptItem>();
+    for (const grp of departmentGroups) {
+      for (const item of grp.items) {
+        map.set(item.id, item);
+      }
+    }
+    return map;
+  }, [departmentGroups]);
 
   const activeDepartment = useMemo(() => {
     return (
@@ -188,15 +184,27 @@ export const Topbar: React.FC<TopbarProps> = ({
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
-      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
-        setNotifOpen(false);
-      }
-      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setOpenDeptDropdown(null);
         setProfileOpen(false);
+        setAlertsOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenDeptDropdown(null);
+        setProfileOpen(false);
+        setAlertsOpen(false);
+        setMobileMenuOpen(false);
+        setPwdOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
   }, []);
 
   const unreadCount = notifications.filter((n) => Number(n.is_read) === 0).length;
@@ -227,184 +235,189 @@ export const Topbar: React.FC<TopbarProps> = ({
   };
 
   const displayName = lang === 'ar' ? user.nameAr : user.name;
-  const initials = displayName
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() || '')
-    .join('') || 'AP';
+  const visibleOpenTabs = openTabs.filter((tabId) => allItemsMap.has(tabId));
 
   return (
     <>
-      <header className="no-print sticky top-0 z-30 bg-[#FFFFFF] border-b border-[#E5E7EB]">
-        {/* Row 1: Brand + Rounded Search + Department Switcher + Bell & User Profile */}
-        <div className="h-16 px-4 sm:px-6 flex items-center justify-between gap-3">
-          {/* Start: Brand + Search */}
-          <div className="flex items-center gap-4 min-w-0">
+      <header ref={headerRef} className="no-print sticky top-0 z-30 bg-[#FFFFFF] border-b border-[#E5E7EB]">
+        {/* Row 1: Compact Text-Only Main Header (Zero Images / Zero Icons / Zero Avatars) */}
+        <div className="h-12 px-4 sm:px-5 flex items-center justify-between gap-3">
+          {/* Start: Mobile Menu Text + Brand Text Wordmark + All Department Sections */}
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-[#E5E7EB] text-[#0F172A] hover:bg-[#F4F6F9]"
-              aria-label="Open navigation"
+              className="lg:hidden px-2.5 py-1.5 text-xs font-medium rounded bg-[#F3F4F6] text-[#1F2937] hover:bg-[#E5E7EB] whitespace-nowrap shrink-0"
             >
-              <Menu className="w-4 h-4" />
+              {lang === 'ar' ? 'الأقسام' : 'Menu'}
             </button>
 
             <button
               type="button"
-              onClick={() => onSelectModule('invoices_all')}
-              className="flex items-center gap-2.5 shrink-0 text-start group"
+              onClick={() => {
+                setOpenDeptDropdown(null);
+                onSelectModule('invoices_all');
+              }}
+              className="text-sm font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0 pe-3 border-e border-[#E5E7EB]"
             >
-              <span className="w-8 h-8 rounded-lg bg-[#EFF6FF] border border-[#DBEAFE] flex items-center justify-center shrink-0">
-                <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" aria-hidden="true">
-                  <path d="M4 7.5L12 3.5L20 7.5L12 11.5L4 7.5Z" fill="#2563EB" />
-                  <path d="M4 12L12 16L20 12" stroke="#0EA5E9" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M4 16.5L12 20.5L20 16.5" stroke="#1D4ED8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-              <span className="leading-tight">
-                <span className="block text-[15px] font-bold tracking-tight text-[#0F172A] group-hover:text-[#2563EB] transition-colors">
-                  APT ERP + WMS
-                </span>
-                <span className="hidden sm:block text-[10px] font-medium text-[#64748B]">
-                  {lang === 'ar' ? 'إدارة الموارد والمستودعات' : 'Enterprise & Warehouse'}
-                </span>
-              </span>
+              APT WMS
             </button>
 
-            <div className="hidden md:flex items-center relative w-52 xl:w-72">
-              <Search className="w-4 h-4 text-[#94A3B8] absolute start-3 pointer-events-none" />
-              <input
-                type="text"
-                value={globalSearch}
-                onChange={(e) => onGlobalSearchChange(e.target.value)}
-                placeholder={lang === 'ar' ? 'بحث في الطلبات، الفواتير، الأصناف...' : 'Search orders, SKUs, customers...'}
-                className="w-full h-9 ps-9 pe-3 text-xs bg-[#F4F6F9] border border-transparent rounded-lg text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:bg-[#FFFFFF] focus:border-[#CBD5E1] transition-colors"
-              />
-            </div>
+            {/* Compact Department Specialty Links (Text-Only) */}
+            <nav className="hidden lg:flex items-center gap-0.5" aria-label="Departments">
+              {departmentGroups.map((grp) => {
+                const isActive = activeDepartment?.id === grp.id;
+                const isDropOpen = openDeptDropdown === grp.id;
+                return (
+                  <div key={grp.id} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (grp.items.length === 1) {
+                          onSelectModule(grp.items[0].id);
+                          setOpenDeptDropdown(null);
+                        } else {
+                          setOpenDeptDropdown((cur) => (cur === grp.id ? null : grp.id));
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-xs whitespace-nowrap shrink-0 transition-colors ${
+                        isActive
+                          ? 'bg-[#F3F4F6] text-[#111827] font-semibold'
+                          : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F9FAFB] font-medium'
+                      }`}
+                    >
+                      {lang === 'ar' ? grp.labelAr : grp.labelEn}
+                    </button>
+
+                    {isDropOpen && grp.items.length > 1 && (
+                      <div className="absolute start-0 mt-1.5 w-52 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg py-1 z-50">
+                        {grp.items.map((item) => {
+                          const itemActive = activeModule === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectModule(item.id);
+                                setOpenDeptDropdown(null);
+                              }}
+                              className={`w-full text-start px-3 py-2 text-xs transition-colors flex items-center justify-between ${
+                                itemActive
+                                  ? 'bg-[#FEF9C3] text-[#111827] font-semibold'
+                                  : 'text-[#374151] hover:bg-[#F3F4F6]'
+                              }`}
+                            >
+                              <span className="truncate">{lang === 'ar' ? item.labelAr : item.labelEn}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
           </div>
 
-          {/* Center: Department Specialty Tabs (Desktop) */}
-          <nav className="hidden lg:flex items-center gap-1 overflow-x-auto no-scrollbar" aria-label="Departments">
-            {departmentGroups.map((grp) => {
-              const isActive = activeDepartment?.id === grp.id;
-              return (
-                <button
-                  key={grp.id}
-                  type="button"
-                  onClick={() => {
-                    if (!grp.items.some((it) => it.id === activeModule) && grp.items[0]) {
-                      onSelectModule(grp.items[0].id);
-                    }
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${
-                    isActive
-                      ? 'bg-[#0F172A] text-white font-semibold'
-                      : 'text-[#475569] hover:text-[#0F172A] hover:bg-[#F4F6F9] font-medium'
-                  }`}
-                >
-                  {grp.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* End: Warehouse Filter + Language + Round Bell + User Profile */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden xl:flex items-center gap-1.5 bg-[#F4F6F9] border border-[#E5E7EB]/70 rounded-lg px-2.5 h-9">
-              <Warehouse className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-              <select
-                value={activeWarehouseId}
-                onChange={(e) => onWarehouseChange(e.target.value)}
-                className="text-xs font-medium text-[#0F172A] bg-transparent focus:outline-none cursor-pointer"
-                aria-label={t.activeWarehouse}
-              >
-                <option value="">{t.allWarehouses}</option>
-                {warehouses.map((wh) => (
-                  <option key={wh.id} value={wh.id}>
-                    {wh.code} — {lang === 'ar' ? wh.name_ar : wh.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {/* End: Warehouse Selector + Offline Queue (if any) + Print (word only) + AR/EN + User Text Menu */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <select
+              value={activeWarehouseId}
+              onChange={(e) => onWarehouseChange(e.target.value)}
+              className="hidden md:block h-8 px-2.5 text-xs font-medium text-[#1F2937] bg-[#F3F4F6] hover:bg-[#E5E7EB]/80 border border-transparent rounded-md focus:outline-none focus:border-[#CBD5E1] cursor-pointer max-w-44 truncate"
+              aria-label={t.activeWarehouse}
+            >
+              <option value="">{t.allWarehouses}</option>
+              {warehouses.map((wh) => (
+                <option key={wh.id} value={wh.id}>
+                  {wh.code} — {lang === 'ar' ? wh.name_ar : wh.name}
+                </option>
+              ))}
+            </select>
 
             {(!offlineState.online || offlineState.count > 0) && (
               <button
                 type="button"
                 onClick={() => void flushOfflineQueue()}
-                className="inline-flex items-center gap-1.5 px-2.5 h-9 text-xs font-semibold rounded-lg border border-[#FDE68A] bg-[#FEF3C7] text-[#92400E] hover:bg-amber-100 transition-colors"
-                title={lang === 'ar' ? 'مزامنة العمليات المحفوظة محلياً' : 'Sync offline queued operations'}
+                className="h-8 px-2.5 text-xs font-semibold rounded-md border border-[#FDE68A] bg-[#FEF3C7] text-[#92400E] hover:bg-amber-100 whitespace-nowrap shrink-0 tabular-nums"
               >
-                <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                <span className="tabular-nums">
-                  {!offlineState.online
-                    ? lang === 'ar'
-                      ? `غير متصل (${offlineState.count})`
-                      : `Offline (${offlineState.count})`
-                    : lang === 'ar'
-                    ? `مزامنة (${offlineState.count})`
-                    : `Sync Queue (${offlineState.count})`}
-                </span>
+                {!offlineState.online
+                  ? lang === 'ar'
+                    ? `غير متصل (${offlineState.count})`
+                    : `Offline (${offlineState.count})`
+                  : lang === 'ar'
+                  ? `مزامنة (${offlineState.count})`
+                  : `Sync (${offlineState.count})`}
               </button>
             )}
 
+            {/* Direct Native Browser Print — Word Only, Zero Settings */}
+            <button
+              type="button"
+              onClick={onDirectPrint}
+              className="h-8 px-3 text-xs font-medium rounded-md bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827] whitespace-nowrap shrink-0 transition-colors"
+            >
+              {lang === 'ar' ? 'Print' : 'Print'}
+            </button>
+
+            {/* Bilingual AR / EN Toggle (Text-Only) */}
             <button
               type="button"
               onClick={onToggleLang}
-              className="inline-flex items-center gap-1 px-2.5 h-9 text-xs font-medium rounded-lg bg-[#F4F6F9] hover:bg-[#E2E8F0]/70 text-[#0F172A] transition-colors"
-              title={lang === 'en' ? 'Switch to Arabic' : 'Switch to English'}
+              className="h-8 px-2.5 text-xs font-semibold rounded-md bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827] whitespace-nowrap shrink-0 transition-colors"
+              title={lang === 'en' ? 'Switch to Arabic (RTL)' : 'Switch to English (LTR)'}
             >
-              <Globe className="w-3.5 h-3.5 text-[#64748B]" />
-              <span>{lang === 'en' ? 'AR' : 'EN'}</span>
+              {lang === 'en' ? 'AR' : 'EN'}
             </button>
 
-            {/* Circular Notification Bell */}
-            <div className="relative" ref={notifRef}>
+            {/* Alerts Text Toggle */}
+            <div className="relative hidden sm:block">
               <button
                 type="button"
                 onClick={() => {
-                  setNotifOpen((v) => !v);
-                  if (!notifOpen) loadNotifications();
+                  setProfileOpen(false);
+                  setOpenDeptDropdown(null);
+                  setAlertsOpen((v) => !v);
+                  if (!alertsOpen) loadNotifications();
                 }}
-                className="relative w-9 h-9 rounded-full bg-[#F4F6F9] hover:bg-[#E2E8F0]/70 text-[#475569] flex items-center justify-center transition-colors"
-                aria-label={t.notifications}
+                className="h-8 px-2.5 text-xs font-medium rounded-md text-[#4B5563] hover:text-[#111827] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0 transition-colors tabular-nums"
               >
-                <Bell className="w-4 h-4" />
-                {unreadCount > 0 && (
-                  <span className="absolute -top-0.5 -end-0.5 min-w-4 h-4 px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-semibold flex items-center justify-center tabular-nums">
-                    {unreadCount}
-                  </span>
-                )}
+                {lang === 'ar' ? 'تنبيهات' : 'Alerts'}
+                {unreadCount > 0 ? ` (${unreadCount})` : ''}
               </button>
 
-              {notifOpen && (
-                <div className="absolute end-0 mt-2 w-80 bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl shadow-lg z-50 overflow-hidden">
-                  <div className="px-4 py-2.5 border-b border-[#E5E7EB] flex items-center justify-between bg-[#F8FAFC]">
-                    <span className="text-xs font-semibold text-[#0F172A]">{t.notifications}</span>
-                    <button type="button" onClick={() => setNotifOpen(false)} className="text-[#64748B] hover:text-[#0F172A]">
-                      <X className="w-3.5 h-3.5" />
+              {alertsOpen && (
+                <div className="absolute end-0 mt-1.5 w-80 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg z-50 overflow-hidden">
+                  <div className="px-3.5 py-2 border-b border-[#E5E7EB] flex items-center justify-between bg-[#F9FAFB]">
+                    <span className="text-xs font-semibold text-[#111827]">{t.notifications}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAlertsOpen(false)}
+                      className="text-xs text-[#6B7280] hover:text-[#111827]"
+                    >
+                      {t.close}
                     </button>
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-[#E5E7EB]">
                     {notifications.length === 0 ? (
-                      <div className="p-4 text-xs text-[#64748B] text-center">{t.noRecords}</div>
+                      <div className="p-4 text-xs text-[#6B7280] text-center">{t.noRecords}</div>
                     ) : (
                       notifications.map((n) => (
                         <button
                           key={String(n.id)}
                           type="button"
                           onClick={() => markRead(String(n.id))}
-                          className={`w-full text-start px-4 py-2.5 hover:bg-[#F8FAFC] transition-colors ${
-                            Number(n.is_read) === 0 ? 'bg-blue-50/40' : ''
+                          className={`w-full text-start px-3.5 py-2.5 hover:bg-[#F9FAFB] transition-colors ${
+                            Number(n.is_read) === 0 ? 'bg-[#FEF9C3]/40' : ''
                           }`}
                         >
-                          <div className="text-xs font-medium text-[#0F172A]">
+                          <div className="text-xs font-medium text-[#111827]">
                             {lang === 'ar' ? String(n.title_ar || n.title) : String(n.title)}
                           </div>
-                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                          <div className="text-[11px] text-[#6B7280] mt-0.5">
                             {lang === 'ar' ? String(n.message_ar || n.message) : String(n.message)}
                           </div>
-                          <div className="text-[10px] text-[#94A3B8] mt-1 tabular-nums">{String(n.created_at)}</div>
+                          <div className="text-[10px] text-[#9CA3AF] mt-1 tabular-nums">{String(n.created_at)}</div>
                         </button>
                       ))
                     )}
@@ -413,42 +426,39 @@ export const Topbar: React.FC<TopbarProps> = ({
               )}
             </div>
 
-            {/* User Avatar + Name Dropdown */}
-            <div className="relative" ref={profileRef}>
+            {/* Text-Only User Menu (No Avatar Image) */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => setProfileOpen((v) => !v)}
-                className="flex items-center gap-2 ps-1.5 pe-2.5 py-1 rounded-full hover:bg-[#F4F6F9] transition-colors"
+                onClick={() => {
+                  setAlertsOpen(false);
+                  setOpenDeptDropdown(null);
+                  setProfileOpen((v) => !v);
+                }}
+                className="h-8 px-2.5 text-xs font-medium rounded-md text-[#1F2937] hover:bg-[#F3F4F6] whitespace-nowrap shrink-0 max-w-36 truncate transition-colors"
               >
-                <span className="w-8 h-8 rounded-full bg-[#0F172A] text-white text-xs font-semibold flex items-center justify-center shrink-0">
-                  {initials}
-                </span>
-                <span className="hidden sm:block text-start leading-tight">
-                  <span className="block text-xs font-semibold text-[#0F172A] max-w-28 truncate">{displayName}</span>
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#64748B] hidden sm:block" />
+                {displayName}
               </button>
 
               {profileOpen && (
-                <div className="absolute end-0 mt-2 w-64 bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl shadow-lg z-50 overflow-hidden text-xs">
-                  <div className="px-4 py-3 bg-[#F8FAFC] border-b border-[#E5E7EB]">
-                    <div className="font-semibold text-[#0F172A]">{displayName}</div>
-                    <div className="text-[11px] text-[#64748B] truncate">{user.email}</div>
-                    <div className="mt-1.5 text-[11px] font-medium text-[#2563EB]">
+                <div className="absolute end-0 mt-1.5 w-60 bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg z-50 overflow-hidden text-xs">
+                  <div className="px-3.5 py-2.5 bg-[#F9FAFB] border-b border-[#E5E7EB]">
+                    <div className="font-semibold text-[#111827]">{displayName}</div>
+                    <div className="text-[11px] text-[#6B7280] truncate">{user.email}</div>
+                    <div className="mt-1 text-[11px] font-medium text-[#374151]">
                       {user.departmentName} · {user.roleName}
                     </div>
                   </div>
-                  <div className="p-1.5 space-y-0.5">
+                  <div className="p-1 space-y-0.5">
                     <button
                       type="button"
                       onClick={() => {
                         setProfileOpen(false);
                         setPwdOpen(true);
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[#0F172A] hover:bg-[#F4F6F9] text-start"
+                      className="w-full px-3 py-2 rounded text-[#1F2937] hover:bg-[#F3F4F6] text-start"
                     >
-                      <KeyRound className="w-3.5 h-3.5 text-[#64748B]" />
-                      <span>{t.accountSettings}</span>
+                      {t.accountSettings}
                     </button>
                     <button
                       type="button"
@@ -456,10 +466,9 @@ export const Topbar: React.FC<TopbarProps> = ({
                         setProfileOpen(false);
                         onLogout();
                       }}
-                      className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[#DC2626] hover:bg-red-50 text-start"
+                      className="w-full px-3 py-2 rounded text-[#B91C1C] hover:bg-[#FEF2F2] text-start font-medium"
                     >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>{t.logout}</span>
+                      {t.logout}
                     </button>
                   </div>
                 </div>
@@ -468,75 +477,96 @@ export const Topbar: React.FC<TopbarProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Active Department Specialty Sub-Navigation Strip */}
-        {activeDepartment && (
-          <div className="border-t border-[#F1F5F9] bg-[#FFFFFF] px-4 sm:px-6">
-            <div className="flex items-center justify-between gap-4 overflow-x-auto">
-              <div className="flex items-center gap-1 min-w-0">
-                <span className="hidden md:inline-block text-[11px] font-semibold text-[#94A3B8] whitespace-nowrap pe-3 border-e border-[#E5E7EB] me-2">
-                  {activeDepartment.specialtyNote}
-                </span>
-                {activeDepartment.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeModule === item.id;
-                  return (
+        {/* Row 2: Signature Warm Yellow Open Workspace Tabs + Active Department Specialty Links */}
+        <div className="px-4 sm:px-5 py-1.5 border-t border-[#F1F5F9] bg-[#FFFFFF] flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
+          {/* Warm Yellow Open Workspace Tabs (Intekey WMS Style) */}
+          <div className="flex items-center gap-1.5 min-w-0">
+            {visibleOpenTabs.map((tabId) => {
+              const meta = allItemsMap.get(tabId);
+              if (!meta) return null;
+              const isActive = activeModule === tabId;
+              return (
+                <div
+                  key={tabId}
+                  className={`inline-flex items-center rounded-md text-xs whitespace-nowrap shrink-0 transition-colors border ${
+                    isActive
+                      ? 'bg-[#FBF090] border-[#E5C742] text-[#111827] font-semibold'
+                      : 'bg-[#FEF7B8] border-transparent text-[#374151] hover:bg-[#FBF090] font-medium'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectModule(tabId)}
+                    className="ps-3 pe-1.5 py-1 text-xs leading-tight"
+                  >
+                    {lang === 'ar' ? meta.shortAr : meta.shortEn}
+                  </button>
+                  {visibleOpenTabs.length > 1 && (
                     <button
-                      key={item.id}
                       type="button"
-                      onClick={() => onSelectModule(item.id)}
-                      className={`h-10 px-3 inline-flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                        active
-                          ? 'border-[#0F172A] text-[#0F172A] font-semibold'
-                          : 'border-transparent text-[#64748B] hover:text-[#0F172A] font-medium'
-                      }`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseTab(tabId);
+                      }}
+                      className="pe-2 ps-0.5 py-1 text-[11px] text-[#6B7280] hover:text-[#111827] leading-none"
+                      aria-label={`Close ${meta.shortEn}`}
                     >
-                      <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#0F172A]' : 'text-[#94A3B8]'}`} />
-                      <span>{item.label}</span>
+                      ×
                     </button>
-                  );
-                })}
-              </div>
-
-              <div className="hidden sm:flex items-center gap-2 shrink-0 text-[11px] text-[#64748B]">
-                <span>{user.departmentName}</span>
-                {activeWarehouseId && (
-                  <>
-                    <span>·</span>
-                    <span className="font-mono font-semibold text-[#0F172A]">{activeWarehouseId}</span>
-                  </>
-                )}
-              </div>
-            </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
-        )}
+
+          {/* Active Department Quick Specialty Switcher (Right side, text-only) */}
+          {activeDepartment && activeDepartment.items.length > 1 && (
+            <div className="hidden xl:flex items-center gap-1 shrink-0 ps-3 border-s border-[#E5E7EB]">
+              <span className="text-[11px] text-[#9CA3AF] pe-1 whitespace-nowrap">
+                {lang === 'ar' ? activeDepartment.labelAr : activeDepartment.labelEn}:
+              </span>
+              {activeDepartment.items.map((item) => {
+                const isCurrent = activeModule === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onSelectModule(item.id)}
+                    className={`px-2 py-1 rounded text-[11px] whitespace-nowrap transition-colors ${
+                      isCurrent
+                        ? 'bg-[#F3F4F6] text-[#111827] font-semibold'
+                        : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#F9FAFB]'
+                    }`}
+                  >
+                    {lang === 'ar' ? item.shortAr : item.shortEn}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </header>
 
-      {/* Mobile Drawer for Small Viewports */}
+      {/* Responsive Mobile Drawer (Small Viewports Only) */}
       {mobileMenuOpen && (
         <div className="no-print fixed inset-0 z-50 lg:hidden flex">
-          <div className="relative z-10 w-80 max-w-[85vw] h-full bg-[#FFFFFF] border-e border-[#E5E7EB] flex flex-col">
-            <div className="h-14 px-4 border-b border-[#E5E7EB] flex items-center justify-between">
-              <span className="text-sm font-bold text-[#0F172A]">APT ERP + WMS</span>
-              <button type="button" onClick={() => setMobileMenuOpen(false)} className="p-1 text-[#64748B]">
-                <X className="w-4 h-4" />
+          <div className="relative z-10 w-72 max-w-[85vw] h-full bg-[#FFFFFF] border-e border-[#E5E7EB] flex flex-col">
+            <div className="h-12 px-4 border-b border-[#E5E7EB] flex items-center justify-between">
+              <span className="text-sm font-bold text-[#111827]">APT WMS</span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="px-2 py-1 text-xs text-[#6B7280] hover:text-[#111827]"
+              >
+                {t.close}
               </button>
             </div>
 
-            <div className="p-3 border-b border-[#E5E7EB] space-y-2">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute start-2.5 top-2.5" />
-                <input
-                  type="text"
-                  value={globalSearch}
-                  onChange={(e) => onGlobalSearchChange(e.target.value)}
-                  placeholder={t.searchGlobal}
-                  className="w-full ps-8 pe-3 py-1.5 text-xs bg-[#F4F6F9] border border-[#E5E7EB] rounded-lg"
-                />
-              </div>
+            <div className="p-3 border-b border-[#E5E7EB]">
               <select
                 value={activeWarehouseId}
                 onChange={(e) => onWarehouseChange(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#F4F6F9] border border-[#E5E7EB] rounded-lg"
+                className="w-full px-2.5 py-1.5 text-xs bg-[#F3F4F6] border border-[#E5E7EB] rounded"
               >
                 <option value="">{t.allWarehouses}</option>
                 {warehouses.map((wh) => (
@@ -550,12 +580,11 @@ export const Topbar: React.FC<TopbarProps> = ({
             <nav className="flex-1 overflow-y-auto p-3 space-y-4">
               {departmentGroups.map((grp) => (
                 <div key={grp.id}>
-                  <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                    {grp.label}
+                  <div className="px-2 pb-1 text-[11px] font-semibold text-[#9CA3AF]">
+                    {lang === 'ar' ? grp.labelAr : grp.labelEn}
                   </div>
                   <div className="space-y-0.5">
                     {grp.items.map((item) => {
-                      const Icon = item.icon;
                       const active = activeModule === item.id;
                       return (
                         <button
@@ -565,12 +594,13 @@ export const Topbar: React.FC<TopbarProps> = ({
                             onSelectModule(item.id);
                             setMobileMenuOpen(false);
                           }}
-                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-start ${
-                            active ? 'bg-[#0F172A] text-white font-semibold' : 'text-[#0F172A] hover:bg-[#F4F6F9]'
+                          className={`w-full px-2.5 py-2 rounded text-xs text-start ${
+                            active
+                              ? 'bg-[#FBF090] text-[#111827] font-semibold'
+                              : 'text-[#374151] hover:bg-[#F3F4F6]'
                           }`}
                         >
-                          <Icon className="w-4 h-4 shrink-0" />
-                          <span>{item.label}</span>
+                          {lang === 'ar' ? item.labelAr : item.labelEn}
                         </button>
                       );
                     })}
@@ -579,24 +609,32 @@ export const Topbar: React.FC<TopbarProps> = ({
               ))}
             </nav>
           </div>
-          <div className="flex-1 bg-slate-900/35" onClick={() => setMobileMenuOpen(false)} />
+          <div className="flex-1 bg-slate-900/30" onClick={() => setMobileMenuOpen(false)} />
         </div>
       )}
 
       {/* Password Modal */}
       {pwdOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4">
-          <div className="w-full max-w-sm bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl shadow-lg overflow-hidden">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4">
+          <div className="w-full max-w-sm bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg shadow-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#0F172A]">{t.accountSettings}</h3>
-              <button type="button" onClick={() => setPwdOpen(false)} className="text-[#64748B] hover:text-[#0F172A]">
-                <X className="w-4 h-4" />
+              <h3 className="text-sm font-semibold text-[#111827]">{t.accountSettings}</h3>
+              <button
+                type="button"
+                onClick={() => setPwdOpen(false)}
+                className="text-xs text-[#6B7280] hover:text-[#111827]"
+              >
+                {t.close}
               </button>
             </div>
             <form onSubmit={handlePasswordChange} className="p-4 space-y-3">
-              {pwdMsg && <div className="text-xs p-2.5 rounded-lg bg-[#F4F6F9] border border-[#E5E7EB] text-[#0F172A]">{pwdMsg}</div>}
+              {pwdMsg && (
+                <div className="text-xs p-2.5 rounded bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827]">
+                  {pwdMsg}
+                </div>
+              )}
               <div>
-                <label className="block text-xs font-medium text-[#0F172A] mb-1">
+                <label className="block text-xs font-medium text-[#111827] mb-1">
                   {lang === 'ar' ? 'كلمة المرور الحالية' : 'Current Password'}
                 </label>
                 <input
@@ -604,11 +642,11 @@ export const Topbar: React.FC<TopbarProps> = ({
                   required
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="w-full px-3 py-1.5 text-sm border border-[#E5E7EB] rounded-lg"
+                  className="w-full px-3 py-1.5 text-sm border border-[#E5E7EB] rounded"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#0F172A] mb-1">
+                <label className="block text-xs font-medium text-[#111827] mb-1">
                   {lang === 'ar' ? 'كلمة المرور الجديدة (8 أحرف فأكثر)' : 'New Password (min 8 chars)'}
                 </label>
                 <input
@@ -617,14 +655,21 @@ export const Topbar: React.FC<TopbarProps> = ({
                   minLength={8}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full px-3 py-1.5 text-sm border border-[#E5E7EB] rounded-lg"
+                  className="w-full px-3 py-1.5 text-sm border border-[#E5E7EB] rounded"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setPwdOpen(false)} className="px-3 py-1.5 text-xs border border-[#E5E7EB] rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setPwdOpen(false)}
+                  className="px-3 py-1.5 text-xs border border-[#E5E7EB] rounded hover:bg-[#F3F4F6]"
+                >
                   {t.close}
                 </button>
-                <button type="submit" className="px-3.5 py-1.5 text-xs bg-[#0F172A] text-white rounded-lg font-medium hover:bg-[#1E293B]">
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 text-xs bg-[#1F2937] text-white rounded font-medium hover:bg-[#111827]"
+                >
                   {t.save}
                 </button>
               </div>

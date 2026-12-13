@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Globe, Lock, Server, ShieldCheck } from 'lucide-react';
 import { apiRequest, getApiBaseUrl, setApiBaseUrl, setAuthToken } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
@@ -95,61 +94,51 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#F4F6F9] flex flex-col justify-center items-center p-4">
-      <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E5E7EB] rounded-xl shadow-xs overflow-hidden">
-        <div className="px-6 py-5 border-b border-[#E5E7EB] flex items-center justify-between">
+    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#F5F6F8] flex flex-col justify-center items-center p-4">
+      <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
           <div>
-            <div className="text-base font-bold tracking-tight text-[#0F172A]">APT ERP + WMS</div>
-            <div className="text-xs text-[#64748B] mt-0.5">{t.companyName}</div>
+            <div className="text-base font-bold tracking-tight text-[#1F2937]">APT WMS</div>
+            <div className="text-xs text-[#6B7280] mt-0.5">{t.companyName}</div>
           </div>
           <button
             type="button"
             onClick={onToggleLang}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
+            className="px-3 py-1.5 text-xs font-semibold rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] transition-colors"
+            title={lang === 'en' ? 'Switch to Arabic' : 'Switch to English'}
           >
-            <Globe className="w-3.5 h-3.5 text-[#64748B]" />
-            <span>{lang === 'en' ? 'العربية' : 'English'}</span>
+            {lang === 'en' ? 'AR' : 'EN'}
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <div className="flex items-start gap-2.5">
-            {requiresAdminSetup ? (
-              <ShieldCheck className="w-5 h-5 text-[#2563EB] shrink-0 mt-0.5" />
-            ) : (
-              <Lock className="w-5 h-5 text-[#2563EB] shrink-0 mt-0.5" />
-            )}
-            <div>
-              <h1 className="text-sm font-semibold text-[#0F172A]">
-                {requiresAdminSetup ? t.bootstrapTitle : t.loginTitle}
-              </h1>
-              <p className="text-xs text-[#64748B] mt-1">
-                {requiresAdminSetup
-                  ? lang === 'ar'
-                    ? `الإعداد الأولي لمرة واحدة: قم بتعيين كلمة مرور مدير النظام لحساب (${adminEmail}) لتشغيل المنظومة وإدارة حسابات الإدارات.`
-                    : `One-time initial setup: set a strong password for primary Administrator (${adminEmail}) to activate the workspace and configure department accounts.`
-                  : lang === 'ar'
-                  ? 'أدخل البريد الإلكتروني الوظيفي وكلمة المرور للوصول إلى قاعدة البيانات الموحدة.'
-                  : 'Enter your corporate credentials to access the unified ERP + WMS database.'}
-              </p>
-            </div>
+          <div>
+            <h1 className="text-sm font-semibold text-[#1F2937]">
+              {requiresAdminSetup ? t.bootstrapTitle : t.loginTitle}
+            </h1>
+            <p className="text-xs text-[#6B7280] mt-1">
+              {requiresAdminSetup
+                ? lang === 'ar'
+                  ? `الإعداد الأولي لمرة واحدة: قم بتعيين كلمة مرور مدير النظام لحساب (${adminEmail}) لتشغيل المنظومة وإدارة حسابات الإدارات.`
+                  : `One-time initial setup: set a strong password for primary Administrator (${adminEmail}) to activate the workspace.`
+                : lang === 'ar'
+                ? 'أدخل البريد الإلكتروني الوظيفي وكلمة المرور للوصول إلى قاعدة البيانات الموحدة.'
+                : 'Enter your corporate credentials to access the unified ERP + WMS database.'}
+            </p>
           </div>
 
           {(backendOffline || showRemotePanel) && (
-            <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-2">
+            <div className="p-3 rounded border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] space-y-2">
               <div className="flex items-center justify-between gap-2 font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {lang === 'ar' ? 'الاتصال بخادم API خارجي' : 'Connect Remote Node.js API Server'}
-                  </span>
+                <span>
+                  {lang === 'ar' ? 'الاتصال بخادم API خارجي' : 'Connect Remote Node.js API Server'}
                 </span>
                 {backendOffline && (
                   <button
                     type="button"
                     disabled={connectingServer}
                     onClick={() => handleConnectServer('')}
-                    className="text-[11px] font-medium underline text-amber-900 hover:text-amber-700"
+                    className="text-[11px] font-medium underline text-[#92400E] hover:text-[#78350F]"
                   >
                     {lang === 'ar' ? 'استخدام قاعدة المتصفح' : 'Use Browser DB'}
                   </button>
@@ -161,13 +150,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   value={serverUrl}
                   onChange={(e) => setServerUrl(e.target.value)}
                   placeholder="https://your-server.example.com"
-                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border border-amber-300 rounded-md bg-white text-[#0F172A] focus:outline-none focus:border-[#0F172A]"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono border border-[#FCD34D] rounded bg-white text-[#1F2937] focus:outline-none focus:border-[#1F2937]"
                 />
                 <button
                   type="button"
                   disabled={connectingServer}
                   onClick={() => handleConnectServer()}
-                  className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#0F172A] text-white hover:bg-[#1E293B] disabled:opacity-50 shrink-0"
+                  className="px-3 py-1.5 text-xs font-medium rounded bg-[#1F2937] text-white hover:bg-[#111827] disabled:opacity-50 shrink-0"
                 >
                   {connectingServer ? '...' : lang === 'ar' ? 'اتصال' : 'Connect'}
                 </button>
@@ -176,13 +165,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
           )}
 
           {error && (
-            <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-[#DC2626] font-medium">
+            <div className="p-3 rounded border border-[#FCA5A5] bg-[#FEF2F2] text-xs text-[#B91C1C] font-medium">
               {error}
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-[#0F172A] mb-1.5">{t.email}</label>
+            <label className="block text-xs font-medium text-[#1F2937] mb-1.5">{t.email}</label>
             <input
               type="email"
               required
@@ -190,12 +179,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="admin@apt-corp.com"
-              className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] focus:outline-none focus:border-[#2563EB] disabled:bg-[#F8FAFC]"
+              className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded bg-[#FFFFFF] text-[#1F2937] focus:outline-none focus:border-[#6B7280] disabled:bg-[#F9FAFB]"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#0F172A] mb-1.5">{t.password}</label>
+            <label className="block text-xs font-medium text-[#1F2937] mb-1.5">{t.password}</label>
             <input
               type="password"
               required
@@ -203,13 +192,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+              className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded bg-[#FFFFFF] text-[#1F2937] focus:outline-none focus:border-[#6B7280]"
             />
           </div>
 
           {requiresAdminSetup && (
             <div>
-              <label className="block text-xs font-medium text-[#0F172A] mb-1.5">{t.confirmPassword}</label>
+              <label className="block text-xs font-medium text-[#1F2937] mb-1.5">{t.confirmPassword}</label>
               <input
                 type="password"
                 required
@@ -217,7 +206,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded-lg bg-[#FFFFFF] text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                className="w-full px-3 py-2 text-sm border border-[#E5E7EB] rounded bg-[#FFFFFF] text-[#1F2937] focus:outline-none focus:border-[#6B7280]"
               />
             </div>
           )}
@@ -225,19 +214,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-medium transition-colors disabled:opacity-50"
+            className="w-full py-2.5 px-4 rounded bg-[#1F2937] hover:bg-[#111827] text-white text-sm font-medium transition-colors disabled:opacity-50"
           >
             {loading ? t.loading : requiresAdminSetup ? t.activateAdmin : t.signIn}
           </button>
         </form>
 
-        <div className="px-6 py-3 border-t border-[#E5E7EB] bg-[#F8FAFC] text-[11px] text-[#64748B] flex items-center justify-between gap-2">
+        <div className="px-6 py-3 border-t border-[#E5E7EB] bg-[#F9FAFB] text-[11px] text-[#6B7280] flex items-center justify-between gap-2">
           <span>{t.oneSource}</span>
           {embeddedMode && !backendOffline && (
             <button
               type="button"
               onClick={() => setShowRemotePanel((v) => !v)}
-              className="text-[11px] font-medium text-[#2563EB] hover:underline shrink-0"
+              className="text-[11px] font-medium text-[#1F2937] hover:underline shrink-0"
             >
               {showRemotePanel
                 ? lang === 'ar'
