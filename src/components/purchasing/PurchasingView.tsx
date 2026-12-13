@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, FileCheck2, PackagePlus, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { CheckCircle2, FileCheck2, PackagePlus, Plus, Printer, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
@@ -9,6 +9,7 @@ import { StatusIndicator } from '../ui/StatusIndicator';
 interface PurchasingViewProps {
   user: AuthUser;
   lang: Language;
+  onPrintReceivingReport?: (poNumber: string) => void;
 }
 
 function getMatchBadgeClasses(status: string): string {
@@ -24,7 +25,7 @@ function getMatchBadgeClasses(status: string): string {
   }
 }
 
-export const PurchasingView: React.FC<PurchasingViewProps> = ({ user, lang }) => {
+export const PurchasingView: React.FC<PurchasingViewProps> = ({ user, lang, onPrintReceivingReport }) => {
   const t = useTranslation(lang);
   const [activeTab, setActiveTab] = useState<'pos' | 'threeWay'>('pos');
   const [pos, setPos] = useState<Array<Record<string, unknown>>>([]);
@@ -245,16 +246,28 @@ export const PurchasingView: React.FC<PurchasingViewProps> = ({ user, lang }) =>
                     <td className="px-4 py-2.5"><FinancialCell value={po.total_amount} canView={canViewFinance} /></td>
                     <td className="px-4 py-2.5"><StatusIndicator status={String(po.status)} /></td>
                     <td className="px-4 py-2.5">
-                      {po.status !== 'Received' && user.permissions.includes('purchasing.execute') && (
-                        <button
-                          type="button"
-                          onClick={() => handleReceive(String(po.id))}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F172A] text-white font-medium hover:bg-[#334155]"
-                        >
-                          <PackagePlus className="w-3 h-3" />
-                          <span>{lang === 'ar' ? 'استلام بالمستودع (GRN)' : 'Receive Goods'}</span>
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {po.status !== 'Received' && user.permissions.includes('purchasing.execute') && (
+                          <button
+                            type="button"
+                            onClick={() => handleReceive(String(po.id))}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F172A] text-white font-medium hover:bg-[#334155]"
+                          >
+                            <PackagePlus className="w-3 h-3" />
+                            <span>{lang === 'ar' ? 'استلام بالمستودع (GRN)' : 'Receive Goods'}</span>
+                          </button>
+                        )}
+                        {po.status === 'Received' && onPrintReceivingReport && user.permissions.includes('print.execute') && (
+                          <button
+                            type="button"
+                            onClick={() => onPrintReceivingReport(String(po.po_number))}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E2E8F0] bg-white text-[#334155] font-medium hover:bg-[#F8FAFC]"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>{lang === 'ar' ? 'تقرير الاستلام' : 'Receiving Report'}</span>
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

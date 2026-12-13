@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Bookmark, Edit3, Eye, Plus, Printer, RefreshCw, Search, Trash2, X, XCircle } from 'lucide-react';
+import { Bookmark, Calendar, Edit3, Eye, Plus, RefreshCw, Search, Trash2, X, XCircle } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
-import { ConfirmModal } from '../ui/ConfirmModal';
 import { FinancialCell } from '../ui/FinancialCell';
+import { ButtonSpinner, TableSkeleton } from '../ui/LoadingSpinner';
 import { PaginationBar } from '../ui/PaginationBar';
 import { StatusIndicator } from '../ui/StatusIndicator';
 
@@ -33,6 +33,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
   const [sortBy, setSortBy] = useState('order_date');
   const [sortDir, setSortDir] = useState<'ASC' | 'DESC'>('DESC');
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   // Reference lists
@@ -154,6 +155,8 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
 
   const handleSaveOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     setError('');
     try {
       if (editingOrder) {
@@ -188,6 +191,8 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
       loadOrders();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save order');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -346,6 +351,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                   {t.orderNo}
                 </th>
                 <th className="px-4 py-3 text-start font-semibold text-[11px]">{t.customer}</th>
+                <th className="px-4 py-3 text-start font-semibold text-[11px]">{lang === 'ar' ? 'عطلة العميل' : 'Customer Holiday'}</th>
                 <th className="px-4 py-3 text-start font-semibold text-[11px] cursor-pointer" onClick={() => toggleSort('order_date')}>
                   {t.date}
                 </th>
@@ -362,10 +368,12 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">
-              {orders.length === 0 ? (
+              {loading && orders.length === 0 ? (
+                <TableSkeleton cols={10} rows={6} />
+              ) : orders.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-8 text-center text-[#64748B]">
-                    {loading ? t.loading : t.noRecords}
+                  <td colSpan={10} className="px-4 py-8 text-center text-[#64748B]">
+                    {t.noRecords}
                   </td>
                 </tr>
               ) : (
@@ -374,7 +382,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                   const cancellable = ['Draft', 'Pending Review', 'Approved', 'On Hold', 'Allocated'].includes(String(o.status));
                   return (
                     <tr key={String(o.id)} className="hover:bg-[#F7F8FA]">
-                      <td className="px-4 py-2.5 font-mono font-semibold text-[#2563EB]">
+                      <td className="px-4 py-2.5 font-mono font-semibold text-[#0F172A]">
                         <button type="button" onClick={() => onInspectOrder(String(o.id))} className="hover:underline">
                           {String(o.order_number)}
                         </button>
@@ -382,8 +390,14 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                       <td className="px-4 py-2.5 font-medium text-[#172033]">
                         {lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}
                       </td>
+                      <td className="px-4 py-2.5 text-[#475569] whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3 h-3 text-[#64748B]" />
+                          <span>{String(o.customer_weekly_holiday || 'Friday')}</span>
+                        </span>
+                      </td>
                       <td className="px-4 py-2.5 tabular-nums text-[#64748B]">{String(o.order_date)}</td>
-                      <td className="px-4 py-2.5 text-[#172033]">{String(o.warehouse_id)}</td>
+                      <td className="px-4 py-2.5 text-[#172033] font-mono">{String(o.warehouse_id)}</td>
                       <td className="px-4 py-2.5 text-[#64748B]">{String(o.delivery_method)}</td>
                       <td className="px-4 py-2.5">
                         <StatusIndicator status={String(o.status)} />
@@ -402,16 +416,6 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                           >
                             <Eye className="w-3.5 h-3.5 text-[#172033]" />
                           </button>
-                          {user.permissions.includes('print.execute') && (
-                            <button
-                              type="button"
-                              onClick={() => onPrintOrder(String(o.order_number), 'sales_order')}
-                              className="p-1 border border-[#E5E7EB] rounded hover:bg-[#FFFFFF]"
-                              title={t.print}
-                            >
-                              <Printer className="w-3.5 h-3.5 text-[#172033]" />
-                            </button>
-                          )}
                           {editable && user.permissions.includes('orders.write') && (
                             <button
                               type="button"
@@ -419,7 +423,7 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
                               className="p-1 border border-[#E5E7EB] rounded hover:bg-[#FFFFFF]"
                               title={t.edit}
                             >
-                              <Edit3 className="w-3.5 h-3.5 text-[#2563EB]" />
+                              <Edit3 className="w-3.5 h-3.5 text-[#0F172A]" />
                             </button>
                           )}
                           {cancellable && user.permissions.includes('orders.cancel') && (
@@ -664,11 +668,16 @@ export const SalesOrdersView: React.FC<SalesOrdersViewProps> = ({
               </label>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-[#E5E7EB]">
-                <button type="button" onClick={() => setModalOpen(false)} className="px-3.5 py-1.5 text-xs border border-[#E5E7EB] rounded">
+                <button type="button" disabled={saving} onClick={() => setModalOpen(false)} className="px-3.5 py-1.5 text-xs border border-[#E5E7EB] rounded-lg">
                   {t.cancel}
                 </button>
-                <button type="submit" className="px-4 py-1.5 text-xs bg-[#2563EB] text-white rounded font-medium">
-                  {t.save}
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs bg-[#0F172A] text-white rounded-lg font-semibold disabled:opacity-60"
+                >
+                  {saving ? <ButtonSpinner light /> : null}
+                  <span>{t.save}</span>
                 </button>
               </div>
             </form>

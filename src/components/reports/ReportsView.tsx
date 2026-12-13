@@ -3,6 +3,7 @@ import { Download, Printer, RefreshCw } from 'lucide-react';
 import { apiRequest, exportRowsToCsv } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
+import { TableSkeleton } from '../ui/LoadingSpinner';
 
 interface ReportsViewProps {
   user: AuthUser;
@@ -152,10 +153,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, lang, activeWare
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">
-              {rows.length === 0 ? (
+              {loading && rows.length === 0 ? (
+                <TableSkeleton cols={Math.max(4, columns.length)} rows={6} />
+              ) : rows.length === 0 ? (
                 <tr>
                   <td colSpan={Math.max(1, columns.length)} className="px-4 py-8 text-center text-[#64748B]">
-                    {loading ? t.loading : t.noRecords}
+                    {t.noRecords}
                   </td>
                 </tr>
               ) : (

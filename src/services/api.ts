@@ -44,6 +44,7 @@ function resolveInitialApiBase(): string {
 
 let apiBaseUrl: string = resolveInitialApiBase();
 let embeddedMode = false;
+let liveServerConfirmed = false;
 
 export function isEmbeddedMode(): boolean {
   return embeddedMode;
@@ -51,6 +52,7 @@ export function isEmbeddedMode(): boolean {
 
 export function resetEmbeddedMode(): void {
   embeddedMode = false;
+  liveServerConfirmed = false;
 }
 
 export function getApiBaseUrl(): string {
@@ -62,6 +64,7 @@ export function setApiBaseUrl(url: string): void {
   const cleaned = trimmed && isValidHttpUrl(trimmed) ? normalizeBaseUrl(trimmed) : '';
   apiBaseUrl = cleaned;
   embeddedMode = false;
+  liveServerConfirmed = false;
   if (typeof window !== 'undefined') {
     try {
       if (cleaned) {
@@ -89,9 +92,11 @@ export function setOnUnauthorized(cb: () => void): void {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  isNetworkError?: boolean;
+  constructor(status: number, message: string, isNetworkError = false) {
     super(message);
     this.status = status;
+    this.isNetworkError = isNetworkError;
   }
 }
 
@@ -99,11 +104,18 @@ async function runEmbedded<T>(
   path: string,
   method: string,
   headers: Record<string, string>,
-  body: unknown
+  body: unknown,
+  suppressUnauthorized?: boolean
 ): Promise<T> {
   const { dispatchEmbeddedRequest } = await import('../browserBackend/embeddedServer');
   const result = await dispatchEmbeddedRequest(method, path, headers, body);
-  if (result.status === 401 && path !== '/auth/login' && path !== '/auth/bootstrap-admin') {
+  if (
+    result.status === 401 &&
+    !suppressUnauthorized &&
+    path !== '/auth/login' &&
+    path !== '/auth/bootstrap-admin' &&
+    path !== '/auth/logout'
+  ) {
     authToken = null;
     if (onUnauthorizedCallback) onUnauthorizedCallback();
   }
@@ -119,18 +131,24 @@ export async function apiRequest<T = unknown>(
   options: {
     method?: string;
     body?: unknown;
+    idempotencyKey?: string;
+    suppressUnauthorized?: boolean;
   } = {}
 ): Promise<T> {
   const method = options.method || 'GET';
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   };
   if (authToken) {
     headers['Authorization'] = `Bearer ${authToken}`;
   }
+  if (options.idempotencyKey) {
+    headers['X-Idempotency-Key'] = options.idempotencyKey;
+  }
 
   if (embeddedMode && !apiBaseUrl) {
-    return runEmbedded<T>(path, method, headers, options.body);
+    return runEmbedded<T>(path, method, headers, options.body, options.suppressUnauthorized);
   }
 
   const endpoint = `${apiBaseUrl}/api/v1${path}`;
@@ -139,26 +157,35 @@ export async function apiRequest<T = unknown>(
     res = await fetch(endpoint, {
       method,
       headers,
+      credentials: 'include',
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
-  } catch (err) {
-    if (!apiBaseUrl) {
+  } catch {
+    if (!apiBaseUrl && !liveServerConfirmed) {
       embeddedMode = true;
-      return runEmbedded<T>(path, method, headers, options.body);
+      return runEmbedded<T>(path, method, headers, options.body, options.suppressUnauthorized);
     }
-    throw err;
+    throw new ApiError(0, 'Network temporarily unavailable. Your session remains active.', true);
   }
 
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
-    if (!apiBaseUrl) {
+    if (!apiBaseUrl && !liveServerConfirmed) {
       embeddedMode = true;
-      return runEmbedded<T>(path, method, headers, options.body);
+      return runEmbedded<T>(path, method, headers, options.body, options.suppressUnauthorized);
     }
-    throw new ApiError(res.status || 502, 'Remote API server did not return a JSON response.');
+    throw new ApiError(res.status || 502, 'Temporary server error while contacting API.', res.status >= 500);
   }
 
-  if (res.status === 401 && path !== '/auth/login' && path !== '/auth/bootstrap-admin') {
+  liveServerConfirmed = true;
+
+  if (
+    res.status === 401 &&
+    !options.suppressUnauthorized &&
+    path !== '/auth/login' &&
+    path !== '/auth/bootstrap-admin' &&
+    path !== '/auth/logout'
+  ) {
     authToken = null;
     if (onUnauthorizedCallback) onUnauthorizedCallback();
   }

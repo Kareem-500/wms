@@ -6,12 +6,14 @@ export interface Request {
   body: unknown;
   headers: Record<string, string>;
   ip: string;
+  secure?: boolean;
   user?: unknown;
 }
 
 export interface Response {
   status(code: number): Response;
   json(payload: unknown): void;
+  setHeader(name: string, value: string | string[]): void;
 }
 
 export type NextFunction = (err?: unknown) => void;
@@ -78,7 +80,7 @@ export async function executeRouters(
   pathWithQuery: string,
   headers: Record<string, string>,
   body: unknown
-): Promise<{ status: number; data: unknown }> {
+): Promise<{ status: number; data: unknown; headers: Record<string, string> }> {
   const [rawPath, rawQs = ''] = pathWithQuery.split('?');
   const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
   const query: Record<string, string> = {};
@@ -108,6 +110,7 @@ export async function executeRouters(
       let statusCode = 200;
       let responseSent = false;
       let responseData: unknown = {};
+      const responseHeaders: Record<string, string> = {};
 
       const req: Request = {
         method: method.toUpperCase(),
@@ -117,12 +120,16 @@ export async function executeRouters(
         body,
         headers: normalizedHeaders,
         ip: '127.0.0.1',
+        secure: false,
       };
 
       const res: Response = {
         status(code: number) {
           statusCode = code;
           return res;
+        },
+        setHeader(name: string, value: string | string[]) {
+          responseHeaders[name.toLowerCase()] = Array.isArray(value) ? value.join('; ') : value;
         },
         json(payload: unknown) {
           responseSent = true;
@@ -153,17 +160,15 @@ export async function executeRouters(
         return {
           status: 500,
           data: { error: err instanceof Error ? err.message : 'Internal browser SQLite error' },
+          headers: responseHeaders,
         };
       }
 
-      if (responseSent) {
-        return { status: statusCode, data: responseData };
-      }
-      return { status: statusCode, data: responseData };
+      return { status: statusCode, data: responseData, headers: responseHeaders };
     }
   }
 
-  return { status: 404, data: { error: `API endpoint not found: ${method} ${path}` } };
+  return { status: 404, data: { error: `API endpoint not found: ${method} ${path}` }, headers: {} };
 }
 
 export default { Router };

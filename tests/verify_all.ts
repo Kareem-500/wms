@@ -23,20 +23,24 @@ async function runTests() {
   const addr = server.address() as { port: number };
   const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
 
-  async function api(route: string, options: { method?: string; token?: string; body?: unknown } = {}) {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  async function api(
+    route: string,
+    options: { method?: string; token?: string; cookie?: string; extraHeaders?: Record<string, string>; body?: unknown } = {}
+  ) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.extraHeaders || {}) };
     if (options.token) headers['Authorization'] = `Bearer ${options.token}`;
+    if (options.cookie) headers['Cookie'] = options.cookie;
     const res = await fetch(`${baseUrl}${route}`, {
       method: options.method || 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
     const data = await res.json().catch(() => ({}));
-    return { status: res.status, data };
+    return { status: res.status, data, headers: res.headers };
   }
 
   try {
-    console.log('--- APT ERP + WMS: Running 20 Mandatory Automated Test Suites ---');
+    console.log('--- APT ERP + WMS: Running 25 Mandatory Automated Test Suites ---');
 
     // TEST 0: Auth status + First-run Admin Bootstrap
     const st = await api('/auth/status');
@@ -784,7 +788,217 @@ async function runTests() {
     assert.ok(Array.isArray(ws1Res.data.crossWarehouseLookup));
     console.log('✓ Test 20 passed: Consolidated Anshas 1..4 Comparison & Dedicated Warehouse Workspace verified');
 
-    console.log('\nALL 20 MANDATORY TEST SUITES PASSED SUCCESSFULLY.');
+    // =========================================================================
+    // TEST 21: HttpOnly Cookie Session Persistence, CSRF Protection & Logout
+    // =========================================================================
+    const cookieLogin = await api('/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@apt-corp.com', password: 'AdminStrongPassword!2026' },
+    });
+    assert.equal(cookieLogin.status, 200);
+    const setCookieHeader = cookieLogin.headers.get('set-cookie') || '';
+    assert.ok(setCookieHeader.includes('apt_session='), 'Login must emit apt_session cookie');
+    assert.ok(setCookieHeader.toLowerCase().includes('httponly'), 'Session cookie must be HttpOnly');
+    const cookiePair = setCookieHeader.split(';')[0];
+
+    // Refresh /auth/me using Cookie only (no Authorization Bearer header)
+    const meWithCookie = await api('/auth/me', { cookie: cookiePair });
+    assert.equal(meWithCookie.status, 200);
+    assert.equal(meWithCookie.data.user.email, 'admin@apt-corp.com');
+
+    // Cookie-authenticated mutation WITHOUT X-Requested-With / matching Origin must fail CSRF (403)
+    const csrfBlocked = await api('/preferences/table/csrf_test', {
+      method: 'PUT',
+      cookie: cookiePair,
+      body: { columns: ['order_number'] },
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    // Cookie-authenticated mutation WITH X-Requested-With: XMLHttpRequest succeeds
+    const csrfAllowed = await api('/preferences/table/csrf_test', {
+      method: 'PUT',
+      cookie: cookiePair,
+      extraHeaders: { 'X-Requested-With': 'XMLHttpRequest' },
+      body: { columns: ['order_number', 'customer_holiday'] },
+    });
+    assert.equal(csrfAllowed.status, 200);
+
+    // Explicit logout invalidates session and clears cookie
+    const logoutRes = await api('/auth/logout', {
+      method: 'POST',
+      cookie: cookiePair,
+      extraHeaders: { 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    assert.equal(logoutRes.status, 200);
+    const meAfterLogout = await api('/auth/me', { cookie: cookiePair });
+    assert.equal(meAfterLogout.status, 401);
+    console.log('✓ Test 21 passed: HttpOnly cookie session persistence, CSRF defense & explicit logout verified');
+
+    // =========================================================================
+    // TEST 22: Customer Holiday Management & Read-Only Association on Invoices/Orders
+    // =========================================================================
+    const beforeOrd = await api('/orders/SO-106', { token: adminToken });
+    assert.equal(beforeOrd.status, 200);
+    const origOrderDate = beforeOrd.data.order.order_date;
+    const origDeliveryDate = beforeOrd.data.order.required_delivery_date;
+
+    const patchCust = await api(`/customers/${beforeOrd.data.order.customer_id}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: {
+        weeklyHoliday: 'Tuesday',
+        deliverySchedule: ['Sunday', 'Monday', 'Wednesday', 'Thursday'],
+        specialNonDeliveryDates: [String(origDeliveryDate || '2026-12-08').slice(0, 10)],
+        deliveryRestrictions: 'No dock access after 14:00',
+        holidayNotes: 'Verified by logistics audit',
+      },
+    });
+    assert.equal(patchCust.status, 200);
+
+    // Verify order inherits customer holiday read-only without mutating dates, and special date takes precedence
+    const ccHoliday = await api('/orders/control-center?customerHoliday=Tuesday&returnAllMatchingIds=true', {
+      token: adminToken,
+    });
+    assert.equal(ccHoliday.status, 200);
+    const matched106 = (ccHoliday.data.orders as Array<Record<string, any>>).find((o) => o.id === 'SO-106');
+    assert.ok(matched106, 'SO-106 must appear when filtering by customerHoliday=Tuesday');
+    assert.equal(matched106.order_date, origOrderDate, 'Customer holiday MUST NOT alter order_date');
+    assert.equal(matched106.required_delivery_date, origDeliveryDate, 'Customer holiday MUST NOT alter delivery date');
+    assert.equal(matched106.customer_weekly_holiday, 'Tuesday');
+    assert.ok(
+      String(matched106.effective_customer_holiday || '').includes('Special Non-Delivery'),
+      'Special non-delivery date must take precedence over weekly schedule'
+    );
+    assert.ok(Array.isArray(ccHoliday.data.matchingOrderIds) && ccHoliday.data.matchingOrderIds.includes('SO-106'));
+    console.log('✓ Test 22 passed: Customer Holiday CRUD, special-date precedence, filtering & read-only date integrity verified');
+
+    // =========================================================================
+    // TEST 23: Controlled Delivery & POD Printing Workflow Gate
+    // =========================================================================
+    // SO-105 (SO-2026-0005) is Shipped (not yet Delivered) — POD MUST be blocked (422), while Delivery Permission is allowed (200)
+    const podBlocked = await api('/print/document/pod/SO-2026-0005', { token: adminToken });
+    assert.equal(podBlocked.status, 422);
+    const dnBlocked = await api('/print/document/delivery_note/SO-2026-0005', { token: adminToken });
+    assert.equal(dnBlocked.status, 422);
+
+    const permOk = await api('/print/document/delivery_permission/SO-2026-0005', { token: adminToken });
+    assert.equal(permOk.status, 200);
+    assert.equal(permOk.data.docType, 'delivery_permission');
+    assert.equal(permOk.data.lines[0].unit_price, null);
+
+    // Confirm delivery -> unlocks POD; duplicate confirmation must be rejected (422)
+    const podConfirm = await api('/delivery/confirm', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        orderId: 'SO-105',
+        receivedBy: 'Eng. Karim Adel',
+        outcome: 'Full Delivery',
+        idempotencyKey: 'pod-test-23-key',
+      },
+    });
+    assert.equal(podConfirm.status, 201);
+
+    const dupPodConfirm = await api('/delivery/confirm', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        orderId: 'SO-105',
+        receivedBy: 'Duplicate Receiver',
+        outcome: 'Full Delivery',
+        idempotencyKey: 'pod-test-23-dup-key',
+      },
+    });
+    assert.equal(dupPodConfirm.status, 422);
+
+    const podAfter = await api('/print/document/pod/SO-2026-0005', { token: adminToken });
+    assert.equal(podAfter.status, 200);
+    assert.equal(podAfter.data.docType, 'pod');
+    assert.equal(podAfter.data.pod.received_by, 'Eng. Karim Adel');
+    assert.equal(podAfter.data.lines[0].unit_price, null, 'POD must remain non-financial');
+    console.log('✓ Test 23 passed: Pre-delivery POD block (422), Delivery Permission, duplicate confirmation block & post-delivery POD unlock verified');
+
+    // =========================================================================
+    // TEST 24: Batch Invoice Printing with Partial Failure & Idempotent Batch Log
+    // =========================================================================
+    const batchInv = await api('/print/documents/batch', {
+      method: 'POST',
+      token: adminToken,
+      body: { docType: 'customer_invoice', refIds: [soNum1, 'SO-2026-0005', 'SO-NON-EXISTENT'] },
+    });
+    assert.equal(batchInv.status, 200);
+    assert.equal(batchInv.data.requestedCount, 3);
+    assert.equal(batchInv.data.readyCount, 2);
+    assert.equal(batchInv.data.skippedCount, 1);
+    assert.equal(batchInv.data.documents.length, 2);
+    assert.ok(batchInv.data.batchId);
+
+    const batchLog1 = await api('/print/log/batch', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        documentType: 'customer_invoice',
+        items: [
+          { referenceNumber: soNum1, orderNumber: soNum1 },
+          { referenceNumber: 'SO-2026-0005', orderNumber: 'SO-2026-0005' },
+        ],
+        batchId: batchInv.data.batchId,
+        idempotencyKey: 'batch-print-idem-24',
+        copies: 1,
+      },
+    });
+    assert.equal(batchLog1.status, 201);
+    assert.equal(batchLog1.data.jobs.length, 2);
+
+    const batchLogReplay = await api('/print/log/batch', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        documentType: 'customer_invoice',
+        items: [
+          { referenceNumber: soNum1, orderNumber: soNum1 },
+          { referenceNumber: 'SO-2026-0005', orderNumber: 'SO-2026-0005' },
+        ],
+        batchId: batchInv.data.batchId,
+        idempotencyKey: 'batch-print-idem-24',
+        copies: 1,
+      },
+    });
+    assert.equal(batchLogReplay.status, 200);
+    assert.equal(batchLogReplay.data.idempotentReplay, true);
+    console.log('✓ Test 24 passed: Batch invoice printing partial-failure handling & idempotent batch print audit logging verified');
+
+    // =========================================================================
+    // TEST 25: All 8 Core Document Templates & RBAC-Filtered Global Search
+    // =========================================================================
+    const templatesToVerify: Array<[string, string]> = [
+      ['picking_list', soNum1],
+      ['proforma_invoice', soNum1],
+      ['delivery_permission', soNum1],
+      ['packing_list', soNum1],
+      ['bill_of_lading', 'SO-2026-0005'],
+      ['pod', 'SO-2026-0005'],
+      ['container_receiving_report', 'PO-2026-0001'],
+      ['stock_transfer', 'TRF-2026-0001'],
+    ];
+    for (const [docType, ref] of templatesToVerify) {
+      const docRes = await api(`/print/document/${docType}/${ref}`, { token: adminToken });
+      assert.equal(docRes.status, 200, `Template ${docType} (${ref}) must return 200`);
+      assert.equal(docRes.data.docType, docType);
+    }
+
+    // Global Search returns structured matches and respects financial redaction for warehouse user
+    const searchAdmin = await api('/search/global?q=SO-2026', { token: adminToken });
+    assert.equal(searchAdmin.status, 200);
+    assert.ok((searchAdmin.data.orders as Array<unknown>).length > 0);
+    assert.ok((searchAdmin.data.invoices as Array<unknown>).length > 0);
+
+    const searchWh = await api('/search/global?q=SO-2026', { token: wh1Token });
+    assert.equal(searchWh.status, 200);
+    assert.equal((searchWh.data.invoices as Array<unknown>).length, 0, 'Warehouse role must not receive financial invoices in global search');
+    console.log('✓ Test 25 passed: All 8 core document templates & RBAC-safe Global Search verified');
+
+    console.log('\nALL 25 MANDATORY TEST SUITES PASSED SUCCESSFULLY.');
   } finally {
     server.close();
     process.chdir(originalCwd);

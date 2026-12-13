@@ -9,14 +9,19 @@ import { db, DB_PATH, withTransaction } from '../db';
 import {
   AuthedRequest,
   checkAuthRateLimit,
+  clearSessionCookie,
   createSessionForUser,
+  extractSessionToken,
   getAuthSetupState,
   hashPassword,
+  hashToken,
   logAudit,
   requireAuth,
   requirePermission,
+  setSessionCookie,
   verifyPassword,
 } from '../auth';
+import { loadUserWithPermissions } from '../rbac';
 
 export const authRouter = Router();
 
@@ -50,6 +55,8 @@ authRouter.post('/auth/bootstrap-admin', (req, res) => {
   });
 
   const { token, expiresAt } = createSessionForUser('USR-01', req.ip);
+  setSessionCookie(req, res, token);
+  const user = loadUserWithPermissions('USR-01');
   logAudit(
     { id: 'USR-01', name: 'Dr. Ziad Mostafa', departmentCode: 'Administration', roleName: 'System Administrator' },
     'Security',
@@ -61,7 +68,7 @@ authRouter.post('/auth/bootstrap-admin', (req, res) => {
     req.ip
   );
 
-  res.json({ token, expiresAt });
+  res.json({ token, expiresAt, user });
 });
 
 authRouter.post('/auth/login', (req, res) => {
@@ -113,25 +120,34 @@ authRouter.post('/auth/login', (req, res) => {
   }
 
   const { token, expiresAt } = createSessionForUser(userRow.id, req.ip);
+  setSessionCookie(req, res, token);
+  const user = loadUserWithPermissions(userRow.id);
   logAudit(
-    { id: userRow.id, name: userRow.email, departmentCode: 'Security', roleName: 'Auth' },
+    { id: userRow.id, name: user?.name || userRow.email, departmentCode: user?.departmentCode || 'Security', roleName: user?.roleName || 'Auth' },
     'Security',
     'LOGIN_SUCCESS',
     'User',
     userRow.id,
     userRow.email,
-    'User authenticated via bearer session.',
+    'User authenticated via secure session.',
     req.ip
   );
 
-  res.json({ token, expiresAt });
+  res.json({ token, expiresAt, user });
 });
 
-authRouter.post('/auth/logout', requireAuth, (req: AuthedRequest, res) => {
-  if (req.sessionTokenHash) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(req.sessionTokenHash);
+authRouter.post('/auth/logout', (req: AuthedRequest, res) => {
+  const { rawToken } = extractSessionToken(req);
+  if (rawToken) {
+    const tokenHash = hashToken(rawToken);
+    const sess = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(tokenHash) as { user_id: string } | undefined;
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    if (sess) {
+      const user = loadUserWithPermissions(sess.user_id);
+      logAudit(user || null, 'Security', 'LOGOUT', 'User', user?.id || sess.user_id, user?.email || sess.user_id, 'Session terminated explicitly by user.', req.ip);
+    }
   }
-  logAudit(req.user || null, 'Security', 'LOGOUT', 'User', req.user?.id || '', req.user?.email || '', 'Session terminated.', req.ip);
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 

@@ -4,6 +4,7 @@ import { apiRequest } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
 import { FinancialCell } from '../ui/FinancialCell';
+import { CenteredSpinner } from '../ui/LoadingSpinner';
 import { PaginationBar } from '../ui/PaginationBar';
 import { StatusIndicator } from '../ui/StatusIndicator';
 
@@ -514,7 +515,7 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
               {drawerLoading ? (
-                <div className="py-12 text-center text-[#64748B]">Loading immutable ledger & GL pairs...</div>
+                <CenteredSpinner size="md" />
               ) : drawerData ? (
                 <>
                   {/* FEFO Batches */}

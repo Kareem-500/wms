@@ -6,8 +6,9 @@ import { getBrowserSqliteDb, setBrowserSqliteDb } from './nodeSqliteShim';
 const IDB_NAME = 'apt_erp_wms_browser_db';
 const IDB_STORE = 'snapshots';
 const IDB_KEY = 'apt_erp_sqlite_v1';
+const IDB_COOKIE_KEY = 'apt_erp_session_cookie_v1';
 
-function readSnapshotFromIdb(): Promise<Uint8Array | null> {
+function readIdbValue<T>(key: string): Promise<T | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
@@ -21,10 +22,8 @@ function readSnapshotFromIdb(): Promise<Uint8Array | null> {
       req.onsuccess = () => {
         const db = req.result;
         const tx = db.transaction(IDB_STORE, 'readonly');
-        const getReq = tx.objectStore(IDB_STORE).get(IDB_KEY);
-        getReq.onsuccess = () => {
-          resolve(getReq.result instanceof Uint8Array ? getReq.result : null);
-        };
+        const getReq = tx.objectStore(IDB_STORE).get(key);
+        getReq.onsuccess = () => resolve((getReq.result as T) ?? null);
         getReq.onerror = () => resolve(null);
       };
       req.onerror = () => resolve(null);
@@ -34,7 +33,7 @@ function readSnapshotFromIdb(): Promise<Uint8Array | null> {
   });
 }
 
-function writeSnapshotToIdb(bytes: Uint8Array): void {
+function writeIdbValue(key: string, value: unknown): void {
   if (typeof indexedDB === 'undefined') return;
   try {
     const req = indexedDB.open(IDB_NAME, 1);
@@ -47,10 +46,42 @@ function writeSnapshotToIdb(bytes: Uint8Array): void {
     req.onsuccess = () => {
       const db = req.result;
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(bytes, IDB_KEY);
+      if (value === null || value === undefined) {
+        tx.objectStore(IDB_STORE).delete(key);
+      } else {
+        tx.objectStore(IDB_STORE).put(value, key);
+      }
     };
   } catch {
     // ignore persistence errors in private browsing
+  }
+}
+
+let embeddedSessionCookie: string | null = null;
+let cookieLoaded = false;
+
+async function getEmbeddedCookie(): Promise<string | null> {
+  if (!cookieLoaded) {
+    const val = await readIdbValue<string>(IDB_COOKIE_KEY);
+    embeddedSessionCookie = typeof val === 'string' && val.length > 0 ? val : null;
+    cookieLoaded = true;
+  }
+  return embeddedSessionCookie;
+}
+
+function handleEmbeddedSetCookie(setCookieHeader?: string): void {
+  if (!setCookieHeader) return;
+  if (setCookieHeader.includes('Max-Age=0')) {
+    embeddedSessionCookie = null;
+    cookieLoaded = true;
+    writeIdbValue(IDB_COOKIE_KEY, null);
+    return;
+  }
+  const match = setCookieHeader.match(/apt_session=([^;]+)/);
+  if (match && match[1]) {
+    embeddedSessionCookie = `apt_session=${match[1]}`;
+    cookieLoaded = true;
+    writeIdbValue(IDB_COOKIE_KEY, embeddedSessionCookie);
   }
 }
 
@@ -60,7 +91,7 @@ function schedulePersist(): void {
   persistTimer = setTimeout(() => {
     const db = getBrowserSqliteDb();
     if (db) {
-      writeSnapshotToIdb(db.export());
+      writeIdbValue(IDB_KEY, db.export());
     }
   }, 150);
 }
@@ -82,8 +113,8 @@ async function ensureEmbeddedBackend(): Promise<BrowserRouter[]> {
       locateFile: () => wasmUrl,
     });
 
-    const savedBytes = await readSnapshotFromIdb();
-    const sqlDb = savedBytes ? new SQL.Database(savedBytes) : new SQL.Database();
+    const savedBytes = await readIdbValue<Uint8Array>(IDB_KEY);
+    const sqlDb = savedBytes instanceof Uint8Array ? new SQL.Database(savedBytes) : new SQL.Database();
     setBrowserSqliteDb(sqlDb, schedulePersist);
 
     // Import server schema + routes AFTER SQLite shim is active
@@ -116,5 +147,11 @@ export async function dispatchEmbeddedRequest(
   body: unknown
 ): Promise<{ status: number; data: unknown }> {
   const routers = await ensureEmbeddedBackend();
-  return executeRouters(routers, method, pathWithQuery, headers, body);
+  const cookie = await getEmbeddedCookie();
+  const mergedHeaders = cookie && !headers['cookie'] && !headers['Cookie']
+    ? { ...headers, cookie }
+    : headers;
+  const res = await executeRouters(routers, method, pathWithQuery, mergedHeaders, body);
+  handleEmbeddedSetCookie(res.headers['set-cookie']);
+  return { status: res.status, data: res.data };
 }

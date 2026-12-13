@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, CalendarOff, Layers, Printer } from 'lucide-react';
 import { apiRequest, exportRowsToCsv } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language, NavModule } from '../../types';
 import { FinancialCell } from '../ui/FinancialCell';
+import { ButtonSpinner, CenteredSpinner, TableSkeleton } from '../ui/LoadingSpinner';
 import { PaginationBar } from '../ui/PaginationBar';
 import { StatusIndicator } from '../ui/StatusIndicator';
 
@@ -42,6 +44,8 @@ interface FilterState {
   warehouseId: string;
   invoiceDateFrom: string;
   invoiceDateTo: string;
+  orderDateFrom: string;
+  orderDateTo: string;
   confirmDateFrom: string;
   confirmDateTo: string;
   deliveryDateFrom: string;
@@ -50,6 +54,10 @@ interface FilterState {
   createdDateTo: string;
   invoiceWeekday: string;
   holidayFilter: string;
+  customerHoliday: string;
+  deliveryDay: string;
+  invoiceStatus: string;
+  deliveryStatus: string;
   deliveryMethod: string;
   pickingStatus: string;
   packingStatus: string;
@@ -70,6 +78,8 @@ const DEFAULT_FILTERS: FilterState = {
   warehouseId: 'ALL',
   invoiceDateFrom: '',
   invoiceDateTo: '',
+  orderDateFrom: '',
+  orderDateTo: '',
   confirmDateFrom: '',
   confirmDateTo: '',
   deliveryDateFrom: '',
@@ -78,6 +88,10 @@ const DEFAULT_FILTERS: FilterState = {
   createdDateTo: '',
   invoiceWeekday: 'ALL',
   holidayFilter: 'ALL',
+  customerHoliday: 'ALL',
+  deliveryDay: 'ALL',
+  invoiceStatus: 'ALL',
+  deliveryStatus: 'ALL',
   deliveryMethod: 'ALL',
   pickingStatus: 'ALL',
   packingStatus: 'ALL',
@@ -102,10 +116,11 @@ const CONTROL_CENTER_COLUMNS: ColumnDef[] = [
   { id: 'status', en: 'Document Status', ar: 'حالة المستند', defaultVisible: true },
   { id: 'order_number', en: 'Code', ar: 'رقم الطلب', defaultVisible: true },
   { id: 'order_date', en: 'Date', ar: 'التاريخ', defaultVisible: true },
-  { id: 'confirm_date', en: 'Started', ar: 'تاريخ البدء', defaultVisible: true },
-  { id: 'delivery_date', en: 'Completed', ar: 'تاريخ التسليم', defaultVisible: true },
+  { id: 'confirm_date', en: 'Started', ar: 'تاريخ البدء', defaultVisible: false },
+  { id: 'delivery_date', en: 'Delivery Date', ar: 'تاريخ التسليم', defaultVisible: true },
   { id: 'invoice_number', en: 'Invoice #', ar: 'رقم الفاتورة', defaultVisible: true },
   { id: 'customer', en: 'Customer', ar: 'العميل', defaultVisible: true },
+  { id: 'customer_holiday', en: 'Customer Holiday', ar: 'عطلة العميل', defaultVisible: true },
   { id: 'warehouses', en: 'Warehouse', ar: 'المستودع', defaultVisible: true },
   { id: 'picking_status', en: 'Picking', ar: 'التجهيز', defaultVisible: true },
   { id: 'packing_status', en: 'Packing', ar: 'التعبئة', defaultVisible: false },
@@ -161,8 +176,11 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
   );
   const [showColumnMenu, setShowColumnMenu] = useState(false);
 
-  // Multi-row Selection & Bulk Actions
+  // Multi-row Selection, Grouping & Bulk Actions
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedRefMap, setSelectedRefMap] = useState<Record<string, string>>({});
+  const [selectingAllMatching, setSelectingAllMatching] = useState(false);
+  const [groupByHoliday, setGroupByHoliday] = useState(false);
   const [bulkAssignUserId, setBulkAssignUserId] = useState('');
   const [bulkValidationModal, setBulkValidationModal] = useState<{
     action: string;
@@ -239,43 +257,57 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
     }
   };
 
+  const buildFilterQueryParams = (extra?: Record<string, string>) => {
+    const effectiveWh = filters.warehouseId !== 'ALL' ? filters.warehouseId : activeWarehouseId || 'ALL';
+    const qs = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+      sortBy,
+      sortDir,
+    });
+
+    if (filters.salesOrderNumber.trim()) qs.set('salesOrderNumber', filters.salesOrderNumber.trim());
+    if (filters.invoiceNumber.trim()) qs.set('invoiceNumber', filters.invoiceNumber.trim());
+    if (filters.customerName.trim()) qs.set('customerName', filters.customerName.trim());
+    if (filters.itemQuery.trim()) qs.set('itemQuery', filters.itemQuery.trim());
+    if (effectiveWh && effectiveWh !== 'ALL') qs.set('warehouseId', effectiveWh);
+    if (filters.invoiceDateFrom) qs.set('invoiceDateFrom', filters.invoiceDateFrom);
+    if (filters.invoiceDateTo) qs.set('invoiceDateTo', filters.invoiceDateTo);
+    if (filters.orderDateFrom) qs.set('orderDateFrom', filters.orderDateFrom);
+    if (filters.orderDateTo) qs.set('orderDateTo', filters.orderDateTo);
+    if (filters.confirmDateFrom) qs.set('confirmDateFrom', filters.confirmDateFrom);
+    if (filters.confirmDateTo) qs.set('confirmDateTo', filters.confirmDateTo);
+    if (filters.deliveryDateFrom) qs.set('deliveryDateFrom', filters.deliveryDateFrom);
+    if (filters.deliveryDateTo) qs.set('deliveryDateTo', filters.deliveryDateTo);
+    if (filters.createdDateFrom) qs.set('createdDateFrom', filters.createdDateFrom);
+    if (filters.createdDateTo) qs.set('createdDateTo', filters.createdDateTo);
+    if (filters.invoiceWeekday !== 'ALL') qs.set('invoiceWeekday', filters.invoiceWeekday);
+    if (filters.holidayFilter !== 'ALL') qs.set('holidayFilter', filters.holidayFilter);
+    if (filters.customerHoliday !== 'ALL') qs.set('customerHoliday', filters.customerHoliday);
+    if (filters.deliveryDay !== 'ALL') qs.set('deliveryDay', filters.deliveryDay);
+    if (filters.invoiceStatus !== 'ALL') qs.set('invoiceStatus', filters.invoiceStatus);
+    if (filters.deliveryStatus !== 'ALL') qs.set('deliveryStatus', filters.deliveryStatus);
+    if (filters.deliveryMethod !== 'ALL') qs.set('deliveryMethod', filters.deliveryMethod);
+    if (filters.pickingStatus !== 'ALL') qs.set('pickingStatus', filters.pickingStatus);
+    if (filters.packingStatus !== 'ALL') qs.set('packingStatus', filters.packingStatus);
+    if (filters.shippingStatus !== 'ALL') qs.set('shippingStatus', filters.shippingStatus);
+    if (filters.assignedUser !== 'ALL') qs.set('assignedUser', filters.assignedUser);
+    if (filters.warehouseResponsible !== 'ALL') qs.set('warehouseResponsible', filters.warehouseResponsible);
+    if (filters.qtyState !== 'ALL') qs.set('qtyState', filters.qtyState);
+    if (filters.hasRemainingQty) qs.set('hasRemainingQty', 'true');
+    if (filters.notYetPicked) qs.set('notYetPicked', 'true');
+    if (filters.orderStatus !== 'ALL') qs.set('orderStatus', filters.orderStatus);
+    if (globalSearch.trim()) qs.set('search', globalSearch.trim());
+    if (extra) {
+      Object.entries(extra).forEach(([k, v]) => qs.set(k, v));
+    }
+    return qs;
+  };
+
   const loadAll = async () => {
     setLoading(true);
     try {
-      const effectiveWh = filters.warehouseId !== 'ALL' ? filters.warehouseId : activeWarehouseId || 'ALL';
-      const qs = new URLSearchParams({
-        page: String(page),
-        pageSize: String(pageSize),
-        sortBy,
-        sortDir,
-      });
-
-      if (filters.salesOrderNumber.trim()) qs.set('salesOrderNumber', filters.salesOrderNumber.trim());
-      if (filters.invoiceNumber.trim()) qs.set('invoiceNumber', filters.invoiceNumber.trim());
-      if (filters.customerName.trim()) qs.set('customerName', filters.customerName.trim());
-      if (filters.itemQuery.trim()) qs.set('itemQuery', filters.itemQuery.trim());
-      if (effectiveWh && effectiveWh !== 'ALL') qs.set('warehouseId', effectiveWh);
-      if (filters.invoiceDateFrom) qs.set('invoiceDateFrom', filters.invoiceDateFrom);
-      if (filters.invoiceDateTo) qs.set('invoiceDateTo', filters.invoiceDateTo);
-      if (filters.confirmDateFrom) qs.set('confirmDateFrom', filters.confirmDateFrom);
-      if (filters.confirmDateTo) qs.set('confirmDateTo', filters.confirmDateTo);
-      if (filters.deliveryDateFrom) qs.set('deliveryDateFrom', filters.deliveryDateFrom);
-      if (filters.deliveryDateTo) qs.set('deliveryDateTo', filters.deliveryDateTo);
-      if (filters.createdDateFrom) qs.set('createdDateFrom', filters.createdDateFrom);
-      if (filters.createdDateTo) qs.set('createdDateTo', filters.createdDateTo);
-      if (filters.invoiceWeekday !== 'ALL') qs.set('invoiceWeekday', filters.invoiceWeekday);
-      if (filters.holidayFilter !== 'ALL') qs.set('holidayFilter', filters.holidayFilter);
-      if (filters.deliveryMethod !== 'ALL') qs.set('deliveryMethod', filters.deliveryMethod);
-      if (filters.pickingStatus !== 'ALL') qs.set('pickingStatus', filters.pickingStatus);
-      if (filters.packingStatus !== 'ALL') qs.set('packingStatus', filters.packingStatus);
-      if (filters.shippingStatus !== 'ALL') qs.set('shippingStatus', filters.shippingStatus);
-      if (filters.assignedUser !== 'ALL') qs.set('assignedUser', filters.assignedUser);
-      if (filters.warehouseResponsible !== 'ALL') qs.set('warehouseResponsible', filters.warehouseResponsible);
-      if (filters.qtyState !== 'ALL') qs.set('qtyState', filters.qtyState);
-      if (filters.hasRemainingQty) qs.set('hasRemainingQty', 'true');
-      if (filters.notYetPicked) qs.set('notYetPicked', 'true');
-      if (filters.orderStatus !== 'ALL') qs.set('orderStatus', filters.orderStatus);
-      if (globalSearch.trim()) qs.set('search', globalSearch.trim());
+      const qs = buildFilterQueryParams();
 
       const homeQs = new URLSearchParams();
       if (activeWarehouseId) homeQs.set('warehouseId', activeWarehouseId);
@@ -409,8 +441,22 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
     return orders.filter((o) => !['Closed', 'Cancelled', 'Returned'].includes(String(o.status)));
   }, [orders, activeOnly]);
 
-  const toggleRowSelection = (id: string) => {
+  const groupedDisplayedOrders = useMemo(() => {
+    const groups = new Map<string, Array<Record<string, any>>>();
+    for (const o of displayedOrders) {
+      const key = String(o.customer_weekly_holiday || 'Unspecified');
+      const arr = groups.get(key) || [];
+      arr.push(o);
+      groups.set(key, arr);
+    }
+    return Array.from(groups.entries());
+  }, [displayedOrders]);
+
+  const toggleRowSelection = (id: string, orderNumber?: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    if (orderNumber) {
+      setSelectedRefMap((prev) => ({ ...prev, [id]: orderNumber }));
+    }
   };
 
   const allVisibleSelected =
@@ -421,8 +467,52 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
       setSelectedIds((prev) => prev.filter((id) => !visSet.has(id)));
     } else {
       const merged = new Set([...selectedIds, ...displayedOrders.map((o) => String(o.id))]);
+      const nextMap: Record<string, string> = { ...selectedRefMap };
+      displayedOrders.forEach((o) => {
+        nextMap[String(o.id)] = String(o.order_number);
+      });
+      setSelectedRefMap(nextMap);
       setSelectedIds(Array.from(merged));
     }
+  };
+
+  const handleSelectAllMatchingFilters = async () => {
+    if (selectingAllMatching) return;
+    setSelectingAllMatching(true);
+    try {
+      const qs = buildFilterQueryParams({ returnAllMatchingIds: 'true' });
+      const res = await apiRequest<{
+        matchingOrderIds?: string[];
+        matchingOrderNumbers?: string[];
+      }>(`/orders/control-center?${qs.toString()}`);
+      const ids = res.matchingOrderIds || [];
+      const nums = res.matchingOrderNumbers || [];
+      const nextMap: Record<string, string> = { ...selectedRefMap };
+      ids.forEach((id, idx) => {
+        if (nums[idx]) nextMap[id] = nums[idx];
+      });
+      setSelectedRefMap(nextMap);
+      setSelectedIds(ids);
+      setBulkBanner({
+        ok: true,
+        text:
+          lang === 'ar'
+            ? `تم تحديد جميع الطلبات المطابقة للفلاتر (${ids.length}).`
+            : `Selected all ${ids.length} orders matching active filters.`,
+      });
+    } catch (err) {
+      setBulkBanner({ ok: false, text: err instanceof Error ? err.message : 'Unable to select all matching orders' });
+    } finally {
+      setSelectingAllMatching(false);
+    }
+  };
+
+  const getSelectedOrderRefs = (): string[] => {
+    const orderNumLookup = new Map<string, string>();
+    orders.forEach((o) => orderNumLookup.set(String(o.id), String(o.order_number)));
+    return selectedIds
+      .map((id) => selectedRefMap[id] || orderNumLookup.get(id) || id)
+      .filter(Boolean);
   };
 
   const initiateBulkAction = async (action: string, label: string, overrideIds?: string[]) => {
@@ -609,8 +699,23 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
               value={filters.customerName}
               onChange={(e) => updateFilter('customerName', e.target.value)}
               placeholder={lang === 'ar' ? 'العميل...' : 'Customer...'}
-              className="h-7 px-3 text-[11px] text-[#111827] border border-[#E5E7EB] rounded-full bg-[#FFFFFF] focus:outline-none focus:border-[#9CA3AF] w-36"
+              className="h-7 px-3 text-[11px] text-[#111827] border border-[#E5E7EB] rounded-full bg-[#FFFFFF] focus:outline-none focus:border-[#9CA3AF] w-32"
             />
+
+            {/* Quick Customer Holiday filter */}
+            <select
+              value={filters.customerHoliday}
+              onChange={(e) => updateFilter('customerHoliday', e.target.value)}
+              className="h-7 px-2.5 text-[11px] text-[#374151] border border-[#E5E7EB] rounded-full bg-[#FFFFFF] focus:outline-none focus:border-[#9CA3AF]"
+              aria-label="Customer Holiday"
+            >
+              <option value="ALL">{lang === 'ar' ? 'عطلة العميل: الكل' : 'Customer Holiday: All'}</option>
+              {['Friday', 'Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday'].map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+              <option value="has_special_dates">{lang === 'ar' ? 'لها تواريخ عدم تسليم خاصة' : 'Special Non-Delivery Dates'}</option>
+              <option value="conflict_only">{lang === 'ar' ? 'تعارض مع عطلة العميل' : 'Holiday Conflicts Only'}</option>
+            </select>
           </div>
 
           {/* Right Mode Switch & Summary Metrics (Unboxed Clean Metadata) */}
@@ -791,6 +896,70 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                   </option>
                 ))}
               </select>
+              <select
+                value={filters.deliveryDay}
+                onChange={(e) => updateFilter('deliveryDay', e.target.value)}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              >
+                <option value="ALL">{lang === 'ar' ? 'يوم التسليم' : 'Delivery Day'}</option>
+                {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+              <select
+                value={filters.invoiceStatus}
+                onChange={(e) => updateFilter('invoiceStatus', e.target.value)}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              >
+                <option value="ALL">{lang === 'ar' ? 'حالة الفاتورة' : 'Invoice Status'}</option>
+                <option value="Invoiced">{lang === 'ar' ? 'مفوترة' : 'Invoiced'}</option>
+                <option value="Paid">Paid</option>
+                <option value="Partial">Partial</option>
+                <option value="Unpaid">Unpaid</option>
+                <option value="Not Invoiced">{lang === 'ar' ? 'غير مفوترة' : 'Not Invoiced'}</option>
+              </select>
+              <select
+                value={filters.deliveryStatus}
+                onChange={(e) => updateFilter('deliveryStatus', e.target.value)}
+                className="px-2 py-1.5 border border-[#E5E7EB] rounded bg-[#FFFFFF]"
+              >
+                <option value="ALL">{lang === 'ar' ? 'حالة التسليم' : 'Delivery Status'}</option>
+                <option value="Not Shipped">Not Shipped</option>
+                <option value="Ready to Ship">Ready to Ship</option>
+                <option value="Shipped">Shipped</option>
+                <option value="Partially Delivered">Partially Delivered</option>
+                <option value="Delivered">Delivered</option>
+              </select>
+              <div className="flex items-center gap-1 border border-[#E5E7EB] rounded bg-[#FFFFFF] px-2 py-1">
+                <span className="text-[10px] text-[#6B7280] whitespace-nowrap">{lang === 'ar' ? 'تاريخ الفاتورة' : 'Inv Date'}</span>
+                <input
+                  type="date"
+                  value={filters.invoiceDateFrom}
+                  onChange={(e) => updateFilter('invoiceDateFrom', e.target.value)}
+                  className="text-[11px] bg-transparent w-full tabular-nums focus:outline-none"
+                  aria-label="Invoice Date From"
+                />
+              </div>
+              <div className="flex items-center gap-1 border border-[#E5E7EB] rounded bg-[#FFFFFF] px-2 py-1">
+                <span className="text-[10px] text-[#6B7280] whitespace-nowrap">{lang === 'ar' ? 'إلى' : 'Inv To'}</span>
+                <input
+                  type="date"
+                  value={filters.invoiceDateTo}
+                  onChange={(e) => updateFilter('invoiceDateTo', e.target.value)}
+                  className="text-[11px] bg-transparent w-full tabular-nums focus:outline-none"
+                  aria-label="Invoice Date To"
+                />
+              </div>
+              <div className="flex items-center gap-1 border border-[#E5E7EB] rounded bg-[#FFFFFF] px-2 py-1">
+                <span className="text-[10px] text-[#6B7280] whitespace-nowrap">{lang === 'ar' ? 'تاريخ الطلب' : 'Ord Date'}</span>
+                <input
+                  type="date"
+                  value={filters.orderDateFrom}
+                  onChange={(e) => updateFilter('orderDateFrom', e.target.value)}
+                  className="text-[11px] bg-transparent w-full tabular-nums focus:outline-none"
+                  aria-label="Order Date From"
+                />
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB]">
@@ -880,16 +1049,33 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
 
         {subTab === 'control_center' ? (
           <>
-            {/* Section Micro-Label (Matching "Поступление" label above table in screenshot) */}
-            <div className="px-4 pt-2.5 pb-1 flex items-center justify-between text-[11px] text-[#6B7280]">
+            {/* Section Micro-Label + Batch Selection Banner */}
+            <div className="px-4 pt-2.5 pb-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B7280]">
               <span className="font-medium">
                 {lang === 'ar' ? 'الطلبات والمستندات التشغيلية' : 'Orders & Fulfillment Documents'}
               </span>
-              {selectedIds.length > 0 && (
-                <span className="no-print text-[#111827] font-semibold tabular-nums">
-                  {selectedIds.length} {t.selectedOrders}
-                </span>
-              )}
+              <div className="no-print flex items-center gap-2.5">
+                {selectedIds.length > 0 && (
+                  <span className="text-[#0F172A] font-semibold tabular-nums">
+                    {selectedIds.length} {t.selectedOrders}
+                  </span>
+                )}
+                {total > displayedOrders.length && selectedIds.length < total && (
+                  <button
+                    type="button"
+                    disabled={selectingAllMatching}
+                    onClick={handleSelectAllMatchingFilters}
+                    className="inline-flex items-center gap-1 text-[#0F172A] font-semibold underline hover:text-[#334155] disabled:opacity-50"
+                  >
+                    {selectingAllMatching ? <ButtonSpinner /> : null}
+                    <span>
+                      {lang === 'ar'
+                        ? `تحديد كل المطابق للفلاتر (${total})`
+                        : `Select all ${total} matching filters`}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* UPPER MASTER DATA GRID */}
@@ -906,201 +1092,269 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                     <th className="px-2.5 py-2 text-center font-semibold text-[11px] whitespace-nowrap">
                       {lang === 'ar' ? 'بالمخزن' : 'In WH'}
                     </th>
-                    {activeColumns.map((col) => (
-                      <th
-                        key={col.id}
-                        className="px-3 py-2 text-start font-semibold text-[11px] whitespace-nowrap cursor-pointer hover:text-[#000000] select-none"
-                        onClick={() => {
-                          if (
-                            ['order_number', 'status', 'picking_status', 'packing_status', 'shipping_status', 'order_date', 'total_amount'].includes(
-                              col.id
-                            )
-                          ) {
-                            toggleSort(col.id);
-                          }
-                        }}
-                      >
-                        {lang === 'ar' ? col.ar : col.en}
-                        {sortBy === col.id && (
-                          <span className="ms-1 text-[10px] text-[#9CA3AF]">{sortDir === 'ASC' ? '↑' : '↓'}</span>
-                        )}
-                      </th>
-                    ))}
+                    {activeColumns.map((col) => {
+                      const sortKey = col.id === 'customer_holiday' ? 'customer_weekly_holiday' : col.id;
+                      const sortable = [
+                        'order_number',
+                        'status',
+                        'picking_status',
+                        'packing_status',
+                        'shipping_status',
+                        'order_date',
+                        'total_amount',
+                        'customer_weekly_holiday',
+                      ].includes(sortKey);
+                      return (
+                        <th
+                          key={col.id}
+                          className={`px-3 py-2 text-start font-semibold text-[11px] whitespace-nowrap select-none ${
+                            sortable ? 'cursor-pointer hover:text-[#000000]' : ''
+                          }`}
+                          onClick={() => sortable && toggleSort(sortKey)}
+                        >
+                          {lang === 'ar' ? col.ar : col.en}
+                          {sortBy === sortKey && (
+                            <span className="ms-1 text-[10px] text-[#9CA3AF]">{sortDir === 'ASC' ? '↑' : '↓'}</span>
+                          )}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F5F9]">
-                  {displayedOrders.length === 0 ? (
+                  {loading && displayedOrders.length === 0 ? (
+                    <TableSkeleton cols={activeColumns.length + 2} rows={6} />
+                  ) : displayedOrders.length === 0 ? (
                     <tr>
                       <td colSpan={activeColumns.length + 2} className="px-4 py-8 text-center text-[#6B7280]">
-                        {loading ? t.loading : t.noRecords}
+                        {t.noRecords}
                       </td>
                     </tr>
                   ) : (
-                    displayedOrders.map((o) => {
-                      const oid = String(o.id);
-                      const checked = selectedIds.includes(oid);
-                      const isFocused = focusedOrderId === oid;
-                      const verified = isRowInWarehouseVerified(o);
-                      const whList = (o.line_warehouse_ids as string[]) || [String(o.warehouse_id)];
-
-                      return (
-                        <tr
-                          key={oid}
-                          onClick={() => setFocusedOrderId(oid)}
-                          onDoubleClick={() => onInspectOrder(oid)}
-                          className={`cursor-pointer transition-colors ${
-                            isFocused
-                              ? 'bg-[#FEFCE8]/70'
-                              : checked
-                              ? 'bg-[#F8FAFC]'
-                              : 'hover:bg-[#F9FAFB]'
-                          }`}
-                        >
-                          <td className="no-print px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleRowSelection(oid)}
-                              aria-label={`Select ${o.order_number}`}
-                            />
-                          </td>
-                          <td className="px-2.5 py-2 text-center">
-                            {verified ? (
-                              <span
-                                className="inline-flex items-center justify-center w-4 h-4 rounded-[3px] bg-[#FEF3C7] text-[#B45309] text-[10px] font-bold"
-                                title={lang === 'ar' ? 'تم التحقق بالمستودع' : 'Verified in Warehouse'}
+                    (groupByHoliday ? groupedDisplayedOrders : [['__FLAT__', displayedOrders] as const]).map(
+                      ([groupName, groupRows]) => (
+                        <React.Fragment key={groupName}>
+                          {groupByHoliday && (
+                            <tr className="bg-[#F1F5F9] border-y border-[#E2E8F0]">
+                              <td
+                                colSpan={activeColumns.length + 2}
+                                className="px-3 py-2 text-[11px] font-bold text-[#0F172A]"
                               >
-                                ✓
-                              </span>
-                            ) : (
-                              <span className="inline-block w-3.5 h-3.5 rounded-[3px] border border-[#D1D5DB] align-middle" />
-                            )}
-                          </td>
-                          {activeColumns.map((col) => {
-                            switch (col.id) {
-                              case 'status':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap">
-                                    <StatusIndicator status={String(o.status)} />
-                                  </td>
-                                );
-                              case 'order_number':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 font-mono text-[11px] font-medium text-[#374151] whitespace-nowrap">
-                                    {String(o.order_number)}
-                                  </td>
-                                );
-                              case 'order_date':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
-                                    {String(o.order_date || '—').slice(0, 16)}
-                                  </td>
-                                );
-                              case 'confirm_date':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
-                                    {String(o.confirm_date || o.approval_date || '—').slice(0, 16)}
-                                  </td>
-                                );
-                              case 'delivery_date':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
-                                    {String(o.delivery_date || o.required_delivery_date || '—').slice(0, 16)}
-                                  </td>
-                                );
-                              case 'invoice_number':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 font-mono text-[11px] text-[#374151] whitespace-nowrap">
-                                    {o.invoice_number ? String(o.invoice_number) : '—'}
-                                  </td>
-                                );
-                              case 'customer':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 text-[11px] text-[#1F2937] max-w-44 truncate">
-                                    {lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}
-                                    {Number(o.customer_on_hold) === 1 && (
-                                      <span className="ms-1 text-[10px] font-semibold text-[#B91C1C]">HOLD</span>
-                                    )}
-                                  </td>
-                                );
-                              case 'warehouses':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 font-mono text-[11px] text-[#4B5563] whitespace-nowrap">
-                                    {whList.join(', ')}
-                                  </td>
-                                );
-                              case 'picking_status':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap">
-                                    <StatusIndicator status={String(o.picking_status)} />
-                                  </td>
-                                );
-                              case 'packing_status':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap">
-                                    <StatusIndicator status={String(o.packing_status)} />
-                                  </td>
-                                );
-                              case 'shipping_status':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap">
-                                    <StatusIndicator status={String(o.shipping_status)} />
-                                  </td>
-                                );
-                              case 'qty_progress':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] whitespace-nowrap">
-                                    <span className="text-[#1D4ED8] font-medium">{String(o.total_ordered_qty)}</span>
-                                    <span className="text-[#D1D5DB]"> / </span>
-                                    <span className="text-[#15803D] font-medium">{String(o.total_picked_qty)}</span>
-                                    <span className="text-[#D1D5DB]"> / </span>
-                                    <span className={Number(o.remaining_pick_qty) > 0 ? 'text-[#B91C1C] font-semibold' : 'text-[#6B7280]'}>
-                                      {String(o.remaining_pick_qty)}
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Calendar className="w-3.5 h-3.5 text-[#475569]" />
+                                  <span>
+                                    {lang === 'ar' ? 'عطلة العميل:' : 'Customer Holiday:'} {groupName}
+                                  </span>
+                                  <span className="text-[#64748B] font-normal tabular-nums">({groupRows.length})</span>
+                                </span>
+                              </td>
+                            </tr>
+                          )}
+                          {groupRows.map((o) => {
+                            const oid = String(o.id);
+                            const checked = selectedIds.includes(oid);
+                            const isFocused = focusedOrderId === oid;
+                            const verified = isRowInWarehouseVerified(o);
+                            const whList = (o.line_warehouse_ids as string[]) || [String(o.warehouse_id)];
+                            const specialDates = Array.isArray(o.customer_special_non_delivery_dates)
+                              ? (o.customer_special_non_delivery_dates as string[])
+                              : [];
+
+                            return (
+                              <tr
+                                key={oid}
+                                onClick={() => setFocusedOrderId(oid)}
+                                onDoubleClick={() => onInspectOrder(oid)}
+                                className={`cursor-pointer transition-colors ${
+                                  isFocused
+                                    ? 'bg-[#FEFCE8]/70'
+                                    : checked
+                                    ? 'bg-[#F8FAFC]'
+                                    : 'hover:bg-[#F9FAFB]'
+                                }`}
+                              >
+                                <td className="no-print px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleRowSelection(oid, String(o.order_number))}
+                                    aria-label={`Select ${o.order_number}`}
+                                  />
+                                </td>
+                                <td className="px-2.5 py-2 text-center">
+                                  {verified ? (
+                                    <span
+                                      className="inline-flex items-center justify-center w-4 h-4 rounded-[3px] bg-[#FEF3C7] text-[#B45309] text-[10px] font-bold"
+                                      title={lang === 'ar' ? 'تم التحقق بالمستودع' : 'Verified in Warehouse'}
+                                    >
+                                      ✓
                                     </span>
-                                  </td>
-                                );
-                              case 'assigned_user':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 text-[11px] text-[#4B5563] whitespace-nowrap max-w-36 truncate">
-                                    {String(o.assigned_display || '—')}
-                                  </td>
-                                );
-                              case 'wh_responsible':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 text-[11px] text-[#6B7280] whitespace-nowrap">
-                                    {String(o.warehouse_responsible_display || '—')}
-                                  </td>
-                                );
-                              case 'delivery_method':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 text-[11px] text-[#6B7280] whitespace-nowrap">
-                                    {String(o.delivery_method || '—')}
-                                  </td>
-                                );
-                              case 'calendar_flag':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 text-[11px] whitespace-nowrap text-[#4B5563]">
-                                    {String(o.invoice_weekday_name || '—')}
-                                    {o.is_holiday ? (
-                                      <span className="ms-1 text-[10px] font-semibold text-[#B91C1C]">
-                                        ({String(o.holiday_name || 'Holiday')})
-                                      </span>
-                                    ) : null}
-                                  </td>
-                                );
-                              case 'total_amount':
-                                return (
-                                  <td key={col.id} className="px-3 py-2 whitespace-nowrap font-medium text-[11px]">
-                                    <FinancialCell value={o.total_amount} canView={canViewFinance} />
-                                  </td>
-                                );
-                              default:
-                                return <td key={col.id} className="px-3 py-2">—</td>;
-                            }
+                                  ) : (
+                                    <span className="inline-block w-3.5 h-3.5 rounded-[3px] border border-[#D1D5DB] align-middle" />
+                                  )}
+                                </td>
+                                {activeColumns.map((col) => {
+                                  switch (col.id) {
+                                    case 'status':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 whitespace-nowrap">
+                                          <StatusIndicator status={String(o.status)} />
+                                        </td>
+                                      );
+                                    case 'order_number':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 font-mono text-[11px] font-medium text-[#374151] whitespace-nowrap">
+                                          {String(o.order_number)}
+                                        </td>
+                                      );
+                                    case 'order_date':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
+                                          {String(o.order_date || '—').slice(0, 16)}
+                                        </td>
+                                      );
+                                    case 'confirm_date':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
+                                          {String(o.confirm_date || o.approval_date || '—').slice(0, 16)}
+                                        </td>
+                                      );
+                                    case 'delivery_date':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] text-[#6B7280] whitespace-nowrap">
+                                          {String(o.delivery_date || o.required_delivery_date || '—').slice(0, 16)}
+                                        </td>
+                                      );
+                                    case 'invoice_number':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 font-mono text-[11px] text-[#374151] whitespace-nowrap">
+                                          {o.invoice_number ? String(o.invoice_number) : '—'}
+                                        </td>
+                                      );
+                                    case 'customer':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 text-[11px] text-[#1F2937] max-w-44 truncate">
+                                          {lang === 'ar' ? String(o.customer_name_ar) : String(o.customer_name)}
+                                          {Number(o.customer_on_hold) === 1 && (
+                                            <span className="ms-1 text-[10px] font-semibold text-[#B91C1C]">HOLD</span>
+                                          )}
+                                        </td>
+                                      );
+                                    case 'customer_holiday':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 text-[11px] whitespace-nowrap">
+                                          <div className="inline-flex items-center gap-1">
+                                            <span
+                                              className={`inline-flex items-center gap-1 font-medium ${
+                                                o.is_customer_holiday_conflict
+                                                  ? 'text-[#991B1B] bg-[#FEE2E2] border border-[#FECACA] px-1.5 py-0.5 rounded'
+                                                  : 'text-[#334155]'
+                                              }`}
+                                              title={
+                                                o.customer_delivery_restrictions
+                                                  ? String(o.customer_delivery_restrictions)
+                                                  : String(o.effective_customer_holiday || o.customer_weekly_holiday || 'Friday')
+                                              }
+                                            >
+                                              {o.is_customer_holiday_conflict ? (
+                                                <CalendarOff className="w-3 h-3" />
+                                              ) : (
+                                                <Calendar className="w-3 h-3 text-[#64748B]" />
+                                              )}
+                                              <span>{String(o.customer_weekly_holiday || 'Friday')}</span>
+                                            </span>
+                                            {specialDates.length > 0 && (
+                                              <span
+                                                className="text-[10px] font-mono text-[#92400E] bg-[#FEF3C7] border border-[#FDE68A] px-1 rounded"
+                                                title={specialDates.join(', ')}
+                                              >
+                                                +{specialDates.length}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </td>
+                                      );
+                                    case 'warehouses':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 font-mono text-[11px] text-[#4B5563] whitespace-nowrap">
+                                          {whList.join(', ')}
+                                        </td>
+                                      );
+                                    case 'picking_status':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 whitespace-nowrap">
+                                          <StatusIndicator status={String(o.picking_status)} />
+                                        </td>
+                                      );
+                                    case 'packing_status':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 whitespace-nowrap">
+                                          <StatusIndicator status={String(o.packing_status)} />
+                                        </td>
+                                      );
+                                    case 'shipping_status':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 whitespace-nowrap">
+                                          <StatusIndicator status={String(o.shipping_status)} />
+                                        </td>
+                                      );
+                                    case 'qty_progress':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 tabular-nums text-[11px] whitespace-nowrap">
+                                          <span className="text-[#1D4ED8] font-medium">{String(o.total_ordered_qty)}</span>
+                                          <span className="text-[#D1D5DB]"> / </span>
+                                          <span className="text-[#15803D] font-medium">{String(o.total_picked_qty)}</span>
+                                          <span className="text-[#D1D5DB]"> / </span>
+                                          <span className={Number(o.remaining_pick_qty) > 0 ? 'text-[#B91C1C] font-semibold' : 'text-[#6B7280]'}>
+                                            {String(o.remaining_pick_qty)}
+                                          </span>
+                                        </td>
+                                      );
+                                    case 'assigned_user':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 text-[11px] text-[#4B5563] whitespace-nowrap max-w-36 truncate">
+                                          {String(o.assigned_display || '—')}
+                                        </td>
+                                      );
+                                    case 'wh_responsible':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 text-[11px] text-[#6B7280] whitespace-nowrap">
+                                          {String(o.warehouse_responsible_display || '—')}
+                                        </td>
+                                      );
+                                    case 'delivery_method':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 text-[11px] text-[#6B7280] whitespace-nowrap">
+                                          {String(o.delivery_method || '—')}
+                                        </td>
+                                      );
+                                    case 'calendar_flag':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 text-[11px] whitespace-nowrap text-[#4B5563]">
+                                          {String(o.invoice_weekday_name || '—')}
+                                          {o.is_holiday ? (
+                                            <span className="ms-1 text-[10px] font-semibold text-[#B91C1C]">
+                                              ({String(o.holiday_name || 'Holiday')})
+                                            </span>
+                                          ) : null}
+                                        </td>
+                                      );
+                                    case 'total_amount':
+                                      return (
+                                        <td key={col.id} className="px-3 py-2 whitespace-nowrap font-medium text-[11px]">
+                                          <FinancialCell value={o.total_amount} canView={canViewFinance} />
+                                        </td>
+                                      );
+                                    default:
+                                      return <td key={col.id} className="px-3 py-2">—</td>;
+                                  }
+                                })}
+                              </tr>
+                            );
                           })}
-                        </tr>
-                      );
-                    })
+                        </React.Fragment>
+                      )
+                    )
                   )}
                 </tbody>
               </table>
@@ -1156,6 +1410,19 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setGroupByHoliday((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                    groupByHoliday
+                      ? 'bg-[#0F172A] text-white'
+                      : 'bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#374151]'
+                  }`}
+                >
+                  <Layers className="w-3 h-3" />
+                  <span>{lang === 'ar' ? 'تجميع حسب العطلة' : 'Group by Holiday'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => exportRowsToCsv('orders_control_center.csv', displayedOrders)}
                   className="px-2.5 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#374151] text-[11px] font-medium transition-colors"
                 >
@@ -1165,13 +1432,15 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                 <button
                   type="button"
                   onClick={loadAll}
-                  className="px-2.5 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#374151] text-[11px] font-medium transition-colors"
+                  disabled={loading}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#374151] text-[11px] font-medium transition-colors"
                 >
-                  {loading ? '...' : t.refresh}
+                  {loading ? <ButtonSpinner /> : null}
+                  <span>{t.refresh}</span>
                 </button>
               </div>
 
-              {/* Right Operational Pill Buttons (Matching "Активные | Редактировать | Добавить | Печать...") */}
+              {/* Right Operational Action Buttons */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -1185,6 +1454,50 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                   {activeOnly ? '✓ ' : ''}
                   {lang === 'ar' ? 'النشطة فقط' : 'Active'}
                 </button>
+
+                {selectedIds.length > 0 && user.permissions.includes('print.execute') && canViewFinance && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const refs = getSelectedOrderRefs();
+                      onPrintOrder(
+                        refs,
+                        'customer_invoice',
+                        `${lang === 'ar' ? 'طباعة مجمعة للفواتير' : 'Batch Customer Invoices'} (${refs.length})`
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-semibold transition-colors"
+                  >
+                    <Printer className="w-3 h-3" />
+                    <span>
+                      {lang === 'ar'
+                        ? `طباعة فواتير (${selectedIds.length})`
+                        : `Batch Print Invoices (${selectedIds.length})`}
+                    </span>
+                  </button>
+                )}
+
+                {selectedIds.length > 0 && user.permissions.includes('print.execute') && !canViewFinance && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const refs = getSelectedOrderRefs();
+                      onPrintOrder(
+                        refs,
+                        'picking_list',
+                        `${lang === 'ar' ? 'طباعة مجمعة لأذون التجهيز' : 'Batch Picking Lists'} (${refs.length})`
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-semibold transition-colors"
+                  >
+                    <Printer className="w-3 h-3" />
+                    <span>
+                      {lang === 'ar'
+                        ? `طباعة أذون تجهيز (${selectedIds.length})`
+                        : `Batch Print Picks (${selectedIds.length})`}
+                    </span>
+                  </button>
+                )}
 
                 {focusedOrderSummary && (
                   <button
@@ -1248,13 +1561,19 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                   </button>
                 )}
 
-                {focusedOrderSummary && user.permissions.includes('print.execute') && (
+                {focusedOrderSummary && selectedIds.length === 0 && user.permissions.includes('print.execute') && (
                   <button
                     type="button"
-                    onClick={() => onPrintOrder(String(focusedOrderSummary.order_number), 'sales_order')}
-                    className="px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] text-[11px] font-medium transition-colors"
+                    onClick={() =>
+                      onPrintOrder(
+                        String(focusedOrderSummary.order_number),
+                        canViewFinance ? 'customer_invoice' : 'picking_list'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#1F2937] text-[11px] font-medium transition-colors"
                   >
-                    Print
+                    <Printer className="w-3 h-3" />
+                    <span>{canViewFinance ? (lang === 'ar' ? 'طباعة الفاتورة' : 'Print Invoice') : (lang === 'ar' ? 'طباعة التجهيز' : 'Print Pick')}</span>
                   </button>
                 )}
 
@@ -1327,7 +1646,7 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                     {lang === 'ar' ? 'اختر طلباً من الجدول أعلاه لعرض بنوده وتفاصيله.' : 'Select a document row above to inspect its lines and fulfillment status.'}
                   </div>
                 ) : detailLoading ? (
-                  <div className="px-4 py-10 text-center text-xs text-[#6B7280]">{t.loading}</div>
+                  <CenteredSpinner size="md" />
                 ) : detailTab === 'lines' ? (
                   <table className="w-full text-xs text-start border-collapse">
                     <thead className="border-b border-[#E5E7EB] text-[#1F2937] bg-[#FFFFFF]">
@@ -1524,13 +1843,6 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                 </label>
 
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="px-3 py-1 rounded bg-[#FFFFFF] border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[#1F2937] font-medium transition-colors"
-                  >
-                    Print
-                  </button>
                   {focusedOrderSummary && (
                     <button
                       type="button"
@@ -1673,9 +1985,26 @@ export const InvoicesAllHomeView: React.FC<InvoicesAllHomeViewProps> = ({
                             <button type="button" onClick={() => onInspectOrder(String(row.id))} className="px-2 py-0.5 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[11px]">
                               {t.inspect}
                             </button>
-                            <button type="button" onClick={() => onPrintOrder(String(row.order_number), 'delivery_note')} className="px-2 py-0.5 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[11px]">
-                              Print
-                            </button>
+                            {user.permissions.includes('print.execute') && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onPrintOrder(
+                                    String(row.order_number),
+                                    ['Delivered', 'Partially Delivered', 'Closed'].includes(String(row.delivery_status))
+                                      ? 'pod'
+                                      : 'delivery_permission'
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[11px]"
+                              >
+                                {['Delivered', 'Partially Delivered', 'Closed'].includes(String(row.delivery_status))
+                                  ? 'POD'
+                                  : lang === 'ar'
+                                  ? 'إذن تسليم'
+                                  : 'Permission'}
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ))

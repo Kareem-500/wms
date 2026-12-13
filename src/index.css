@@ -86,6 +86,21 @@
     page-break-inside: avoid;
     break-inside: avoid;
   }
+  .print-modal-root {
+    position: static !important;
+    inset: auto !important;
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+  .print-modal-panel {
+    position: static !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
   .print-container {
     box-shadow: none !important;
     border: none !important;

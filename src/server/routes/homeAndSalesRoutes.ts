@@ -130,7 +130,29 @@ homeAndSalesRouter.get('/home/invoices-all', requireAuth, (req: AuthedRequest, r
   res.json(redactFinancialsForUser(payload, req.user!));
 });
 
-// --- ALL ORDERS CONTROL CENTER (20 Combined Real-DB Filters + Calendar + Quantities) ---
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function safeParseStringArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((x) => String(x).trim()).filter(Boolean);
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((x) => String(x).trim()).filter(Boolean) : [];
+  } catch {
+    return raw.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+}
+
+function getWeekdayNameFromDate(dateStr: string | null | undefined): string | null {
+  if (!dateStr) return null;
+  const iso = String(dateStr).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const dt = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return null;
+  return WEEKDAY_NAMES[dt.getUTCDay()] || null;
+}
+
+// --- ALL ORDERS CONTROL CENTER (Combined Real-DB Filters + Customer Holidays + Calendar + Quantities) ---
 homeAndSalesRouter.get('/orders/control-center', requireAuth, (req: AuthedRequest, res) => {
   const q = req.query as Record<string, string | undefined>;
   const page = Math.max(1, parseInt(String(q.page || '1'), 10));
@@ -145,10 +167,17 @@ homeAndSalesRouter.get('/orders/control-center', requireAuth, (req: AuthedReques
       `SELECT so.*,
               c.code AS customer_code, c.name AS customer_name, c.name_ar AS customer_name_ar,
               c.is_on_hold AS customer_on_hold, c.hold_reason AS customer_hold_reason,
+              c.weekly_holiday AS customer_weekly_holiday,
+              c.delivery_schedule AS customer_delivery_schedule,
+              c.special_non_delivery_dates AS customer_special_non_delivery_dates,
+              c.delivery_restrictions AS customer_delivery_restrictions,
+              c.holiday_notes AS customer_holiday_notes,
               w.code AS warehouse_code, w.name AS warehouse_name, w.name_ar AS warehouse_name_ar,
               (SELECT inv.invoice_number FROM invoices inv WHERE inv.sales_order_id = so.id ORDER BY CASE WHEN inv.invoice_type = 'Sales Invoice' THEN 0 ELSE 1 END, inv.issue_date DESC LIMIT 1) AS invoice_number,
               (SELECT inv.issue_date FROM invoices inv WHERE inv.sales_order_id = so.id ORDER BY CASE WHEN inv.invoice_type = 'Sales Invoice' THEN 0 ELSE 1 END, inv.issue_date DESC LIMIT 1) AS invoice_date,
               (SELECT inv.payment_status FROM invoices inv WHERE inv.sales_order_id = so.id ORDER BY CASE WHEN inv.invoice_type = 'Sales Invoice' THEN 0 ELSE 1 END, inv.issue_date DESC LIMIT 1) AS payment_status,
+              (SELECT inv.status FROM invoices inv WHERE inv.sales_order_id = so.id ORDER BY CASE WHEN inv.invoice_type = 'Sales Invoice' THEN 0 ELSE 1 END, inv.issue_date DESC LIMIT 1) AS invoice_status,
+              (SELECT COUNT(*) FROM delivery_confirmations dc WHERE dc.sales_order_id = so.id) AS pod_confirmed_count,
               (SELECT COUNT(*) FROM print_jobs pj WHERE pj.order_number = so.order_number) AS print_count,
               (SELECT COALESCE(pk.assigned_picker_name, pk.picker_name) FROM picking_orders pk WHERE pk.sales_order_id = so.id ORDER BY pk.created_at DESC LIMIT 1) AS latest_picker_name,
               (SELECT pk.assigned_picker_id FROM picking_orders pk WHERE pk.sales_order_id = so.id ORDER BY pk.created_at DESC LIMIT 1) AS latest_picker_id,
@@ -200,6 +229,19 @@ homeAndSalesRouter.get('/orders/control-center', requireAuth, (req: AuthedReques
     const calMeta = computeDateCalendarMeta(effectiveInvoiceDate, calCtx);
     const confirmMeta = computeDateCalendarMeta(o.confirm_date || o.approval_date, calCtx);
 
+    const deliveryTargetDate = (o.delivery_date || o.required_delivery_date || '') ? String(o.delivery_date || o.required_delivery_date).slice(0, 10) : '';
+    const deliveryDayName = getWeekdayNameFromDate(deliveryTargetDate);
+    const customerWeeklyHoliday = String(o.customer_weekly_holiday || 'Friday');
+    const customerDeliverySchedule = safeParseStringArray(o.customer_delivery_schedule);
+    const customerSpecialDates = safeParseStringArray(o.customer_special_non_delivery_dates);
+    const isSpecialNonDeliveryDate = Boolean(deliveryTargetDate && customerSpecialDates.includes(deliveryTargetDate));
+    const isWeeklyHolidayMatch = Boolean(deliveryDayName && deliveryDayName.toLowerCase() === customerWeeklyHoliday.toLowerCase());
+    // Special non-delivery dates take precedence over ordinary weekly schedules
+    const effectiveCustomerHolidayLabel = isSpecialNonDeliveryDate
+      ? `Special Non-Delivery (${deliveryTargetDate})`
+      : customerWeeklyHoliday;
+    const isCustomerNonDeliveryConflict = isSpecialNonDeliveryDate || isWeeklyHolidayMatch;
+
     const pickingStatus =
       o.picking_status ||
       (totalOrdered > 0 && remainingPickQty === 0
@@ -228,9 +270,18 @@ homeAndSalesRouter.get('/orders/control-center', requireAuth, (req: AuthedReques
       picking_status: pickingStatus,
       packing_status: o.packing_status || 'Not Packed',
       shipping_status: o.shipping_status || 'Not Shipped',
+      invoice_status: o.invoice_status || (o.invoice_number ? 'Issued' : 'Not Invoiced'),
+      pod_confirmed: Number(o.pod_confirmed_count || 0) > 0,
       effective_invoice_date: effectiveInvoiceDate ? String(effectiveInvoiceDate).slice(0, 10) : null,
       invoice_weekday: calMeta?.weekday ?? null,
       invoice_weekday_name: calMeta?.weekdayName || '-',
+      delivery_day_name: deliveryDayName || '-',
+      customer_weekly_holiday: customerWeeklyHoliday,
+      customer_delivery_schedule: customerDeliverySchedule,
+      customer_special_non_delivery_dates: customerSpecialDates,
+      is_special_non_delivery_date: isSpecialNonDeliveryDate,
+      is_customer_holiday_conflict: isCustomerNonDeliveryConflict,
+      effective_customer_holiday: effectiveCustomerHolidayLabel,
       is_non_working_day: calMeta?.isNonWorkingWeekday ? 1 : 0,
       is_holiday: calMeta?.isHoliday ? 1 : 0,
       holiday_name: calMeta?.holidayName || null,
@@ -361,6 +412,36 @@ homeAndSalesRouter.get('/orders/control-center', requireAuth, (req: AuthedReques
     if (q.notYetPicked === 'true' || q.notYetPicked === '1') {
       if (o.total_picked_qty > 0 || ['Fully Picked', 'Picking Blocked'].includes(String(o.picking_status))) return false;
     }
+    // 21. Customer Weekly Holiday & Special Non-Delivery Filter
+    if (q.customerHoliday && q.customerHoliday !== 'ALL') {
+      if (q.customerHoliday === 'SPECIAL_DATE') {
+        if (!o.is_special_non_delivery_date && (o.customer_special_non_delivery_dates as string[]).length === 0) return false;
+      } else if (q.customerHoliday === 'CONFLICT_ONLY') {
+        if (!o.is_customer_holiday_conflict) return false;
+      } else {
+        if (String(o.customer_weekly_holiday || '').toLowerCase() !== q.customerHoliday.trim().toLowerCase()) return false;
+      }
+    }
+    // 22. Delivery Day (Weekday of scheduled/actual delivery)
+    if (q.deliveryDay && q.deliveryDay !== 'ALL') {
+      if (String(o.delivery_day_name || '').toLowerCase() !== q.deliveryDay.trim().toLowerCase()) return false;
+    }
+    // 23. Invoice Status / Payment Status
+    if (q.invoiceStatus && q.invoiceStatus !== 'ALL') {
+      const target = q.invoiceStatus.trim().toLowerCase();
+      const invSt = String(o.invoice_status || '').toLowerCase();
+      const paySt = String(o.payment_status || '').toLowerCase();
+      if (invSt !== target && paySt !== target) return false;
+    }
+    // 24. Delivery Status
+    if (q.deliveryStatus && q.deliveryStatus !== 'ALL') {
+      const target = q.deliveryStatus.trim().toLowerCase();
+      if (String(o.shipping_status || '').toLowerCase() !== target && String(o.status || '').toLowerCase() !== target) return false;
+    }
+    // 25. Order Date range alias
+    if (q.orderDate || q.orderDateFrom || q.orderDateTo) {
+      if (!matchesDateRange(o.order_date, q.orderDate, q.orderDateFrom, q.orderDateTo)) return false;
+    }
     // Extra: General Order Status or global quick search
     if (q.orderStatus && q.orderStatus !== 'ALL') {
       if (String(o.status) !== q.orderStatus) return false;
@@ -368,7 +449,7 @@ homeAndSalesRouter.get('/orders/control-center', requireAuth, (req: AuthedReques
     if (q.search) {
       const needle = q.search.trim().toLowerCase();
       const lineStr = (o.lines as Array<Record<string, any>>).map((l) => `${l.item_code} ${l.search_name}`).join(' ');
-      const hay = `${o.order_number} ${o.invoice_number || ''} ${o.customer_name} ${o.customer_name_ar} ${o.warehouse_name} ${lineStr}`.toLowerCase();
+      const hay = `${o.order_number} ${o.invoice_number || ''} ${o.customer_name} ${o.customer_name_ar} ${o.customer_weekly_holiday || ''} ${o.warehouse_name} ${lineStr}`.toLowerCase();
       if (!hay.includes(needle)) return false;
     }
     return true;
@@ -387,20 +468,35 @@ homeAndSalesRouter.get('/orders/control-center', requireAuth, (req: AuthedReques
   const start = (page - 1) * pageSize;
   const paged = filtered.slice(start, start + pageSize);
 
+  const customerHolidayGroups: Record<string, number> = {};
+  for (const o of filtered) {
+    const key = String(o.customer_weekly_holiday || 'Unspecified');
+    customerHolidayGroups[key] = (customerHolidayGroups[key] || 0) + 1;
+  }
+
   const summary = {
     totalMatching: total,
     notYetPickedCount: filtered.filter((o) => o.total_picked_qty === 0).length,
     partialPickedCount: filtered.filter((o) => o.qty_completion_state === 'Partial').length,
     withRemainingQtyCount: filtered.filter((o) => o.remaining_pick_qty > 0).length,
     holidayOrNonWorkingCount: filtered.filter((o) => o.is_holiday_or_non_working).length,
+    customerHolidayConflictCount: filtered.filter((o) => o.is_customer_holiday_conflict).length,
+    customerHolidayGroups,
   };
+
+  const matchingRefs =
+    q.returnAllMatchingIds === 'true'
+      ? filtered.map((o) => ({ id: o.id, orderNumber: o.order_number, invoiceNumber: o.invoice_number || null }))
+      : undefined;
+  const matchingOrderIds = matchingRefs ? matchingRefs.map((m) => m.id) : undefined;
+  const matchingOrderNumbers = matchingRefs ? matchingRefs.map((m) => m.orderNumber) : undefined;
 
   const users = db.prepare('SELECT id, name, name_ar, role_id, default_warehouse_id FROM users WHERE is_active = 1 ORDER BY name').all();
   const warehouses = db.prepare('SELECT id, code, name, name_ar FROM warehouses WHERE is_active = 1 ORDER BY code').all();
 
   res.json(
     redactFinancialsForUser(
-      { orders: paged, total, page, pageSize, summary, users, warehouses },
+      { orders: paged, total, page, pageSize, summary, users, warehouses, matchingRefs, matchingOrderIds, matchingOrderNumbers },
       req.user!
     )
   );
@@ -729,6 +825,9 @@ homeAndSalesRouter.get('/orders', requireAuth, requirePermission('orders.read'),
     .prepare(
       `SELECT so.*, c.code AS customer_code, c.name AS customer_name, c.name_ar AS customer_name_ar,
               c.is_on_hold AS customer_on_hold, c.hold_reason AS customer_hold_reason,
+              c.weekly_holiday AS customer_weekly_holiday, c.delivery_schedule AS customer_delivery_schedule,
+              c.special_non_delivery_dates AS customer_special_non_delivery_dates,
+              c.delivery_restrictions AS customer_delivery_restrictions, c.holiday_notes AS customer_holiday_notes,
               w.name AS warehouse_name
        FROM sales_orders so
        JOIN customers c ON c.id = so.customer_id
@@ -766,6 +865,9 @@ homeAndSalesRouter.get('/orders/:id', requireAuth, requirePermission('orders.rea
     .prepare(
       `SELECT so.*, c.code AS customer_code, c.name AS customer_name, c.name_ar AS customer_name_ar,
               c.is_on_hold AS customer_on_hold, c.hold_reason AS customer_hold_reason, c.address AS customer_address, c.phone AS customer_phone,
+              c.weekly_holiday AS customer_weekly_holiday, c.delivery_schedule AS customer_delivery_schedule,
+              c.special_non_delivery_dates AS customer_special_non_delivery_dates,
+              c.delivery_restrictions AS customer_delivery_restrictions, c.holiday_notes AS customer_holiday_notes,
               w.name AS warehouse_name, w.name_ar AS warehouse_name_ar
        FROM sales_orders so
        JOIN customers c ON c.id = so.customer_id
@@ -1210,45 +1312,202 @@ homeAndSalesRouter.delete('/saved-filters/:id', requireAuth, (req: AuthedRequest
   res.json({ ok: true });
 });
 
-// --- CUSTOMERS ---
+// --- CUSTOMERS & HOLIDAY SCHEDULES ---
 homeAndSalesRouter.get('/customers', requireAuth, requirePermission('customers.read'), (req: AuthedRequest, res) => {
-  const customers = db.prepare('SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY code').all();
+  const rows = db.prepare('SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY code').all() as Array<Record<string, any>>;
+  const customers = rows.map((c) => ({
+    ...c,
+    weekly_holiday: c.weekly_holiday || 'Friday',
+    delivery_schedule_list: safeParseStringArray(c.delivery_schedule),
+    special_non_delivery_dates_list: safeParseStringArray(c.special_non_delivery_dates),
+  }));
   res.json(redactFinancialsForUser({ customers }, req.user!));
 });
 
 homeAndSalesRouter.post('/customers', requireAuth, requirePermission('customers.write'), (req: AuthedRequest, res) => {
-  const { name, nameAr, category, email, phone, taxNumber, creditLimit, paymentTermsDays, address, city } = req.body || {};
+  const {
+    name,
+    nameAr,
+    category,
+    email,
+    phone,
+    taxNumber,
+    creditLimit,
+    paymentTermsDays,
+    address,
+    city,
+    weeklyHoliday,
+    deliverySchedule,
+    specialNonDeliveryDates,
+    deliveryRestrictions,
+    holidayNotes,
+  } = req.body || {};
   if (!name) {
     res.status(400).json({ error: 'Customer name is required.' });
     return;
   }
   const id = `CUST-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
   const code = nextSequenceCode('customers', 'code', 'CUST-', 4);
+  const cleanWeeklyHoliday = WEEKDAY_NAMES.includes(String(weeklyHoliday || '')) ? String(weeklyHoliday) : 'Friday';
+  const cleanSchedule = safeParseStringArray(deliverySchedule).filter((d) => WEEKDAY_NAMES.includes(d));
+  const cleanSpecialDates = safeParseStringArray(specialNonDeliveryDates).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+
   db.prepare(
-    `INSERT INTO customers (id, code, name, name_ar, category, email, phone, tax_number, credit_limit, current_balance, payment_terms_days, address, city, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'Active')`
-  ).run(id, code, String(name), String(nameAr || name), category || 'Corporate', email || '', phone || '', taxNumber || '', Number(creditLimit || 100000), Number(paymentTermsDays || 30), address || '', city || 'Cairo');
-  logAudit(req.user!, 'CRM', 'CREATE_CUSTOMER', 'Customer', id, code, `Created customer ${name}`, req.ip);
+    `INSERT INTO customers (
+       id, code, name, name_ar, category, email, phone, tax_number, credit_limit, current_balance,
+       payment_terms_days, address, city, status,
+       weekly_holiday, delivery_schedule, special_non_delivery_dates, delivery_restrictions, holiday_notes
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'Active', ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    code,
+    String(name),
+    String(nameAr || name),
+    category || 'Corporate',
+    email || '',
+    phone || '',
+    taxNumber || '',
+    Number(creditLimit || 100000),
+    Number(paymentTermsDays || 30),
+    address || '',
+    city || 'Cairo',
+    cleanWeeklyHoliday,
+    JSON.stringify(cleanSchedule.length > 0 ? cleanSchedule : WEEKDAY_NAMES.filter((d) => d !== cleanWeeklyHoliday)),
+    JSON.stringify(cleanSpecialDates),
+    String(deliveryRestrictions || ''),
+    String(holidayNotes || '')
+  );
+  logAudit(req.user!, 'CRM', 'CREATE_CUSTOMER', 'Customer', id, code, `Created customer ${name} (Weekly Holiday: ${cleanWeeklyHoliday})`, req.ip);
   res.status(201).json({ id, code });
 });
 
 homeAndSalesRouter.patch('/customers/:id', requireAuth, requirePermission('customers.write'), (req: AuthedRequest, res) => {
-  const { isOnHold, holdReason, status, creditLimit, notes } = req.body || {};
+  const {
+    name,
+    nameAr,
+    category,
+    email,
+    phone,
+    address,
+    city,
+    isOnHold,
+    holdReason,
+    status,
+    creditLimit,
+    notes,
+    weeklyHoliday,
+    deliverySchedule,
+    specialNonDeliveryDates,
+    deliveryRestrictions,
+    holidayNotes,
+  } = req.body || {};
   const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id) as Record<string, any> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Customer not found.' });
     return;
   }
-  db.prepare('UPDATE customers SET is_on_hold = ?, hold_reason = ?, status = ?, credit_limit = ?, notes = ? WHERE id = ?').run(
+
+  const nextWeeklyHoliday =
+    weeklyHoliday !== undefined && WEEKDAY_NAMES.includes(String(weeklyHoliday))
+      ? String(weeklyHoliday)
+      : existing.weekly_holiday || 'Friday';
+
+  const nextSchedule =
+    deliverySchedule !== undefined
+      ? JSON.stringify(safeParseStringArray(deliverySchedule).filter((d) => WEEKDAY_NAMES.includes(d)))
+      : existing.delivery_schedule || JSON.stringify(WEEKDAY_NAMES.filter((d) => d !== nextWeeklyHoliday));
+
+  const nextSpecialDates =
+    specialNonDeliveryDates !== undefined
+      ? JSON.stringify(safeParseStringArray(specialNonDeliveryDates).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+      : existing.special_non_delivery_dates || '[]';
+
+  db.prepare(
+    `UPDATE customers
+     SET name = ?, name_ar = ?, category = ?, email = ?, phone = ?, address = ?, city = ?,
+         is_on_hold = ?, hold_reason = ?, status = ?, credit_limit = ?, notes = ?,
+         weekly_holiday = ?, delivery_schedule = ?, special_non_delivery_dates = ?, delivery_restrictions = ?, holiday_notes = ?
+     WHERE id = ?`
+  ).run(
+    name !== undefined ? String(name) : existing.name,
+    nameAr !== undefined ? String(nameAr) : existing.name_ar,
+    category !== undefined ? String(category) : existing.category,
+    email !== undefined ? String(email) : existing.email,
+    phone !== undefined ? String(phone) : existing.phone,
+    address !== undefined ? String(address) : existing.address,
+    city !== undefined ? String(city) : existing.city,
     isOnHold !== undefined ? (isOnHold ? 1 : 0) : existing.is_on_hold,
     holdReason !== undefined ? holdReason : existing.hold_reason,
     status || existing.status,
     creditLimit !== undefined ? Number(creditLimit) : existing.credit_limit,
     notes !== undefined ? notes : existing.notes,
+    nextWeeklyHoliday,
+    nextSchedule,
+    nextSpecialDates,
+    deliveryRestrictions !== undefined ? String(deliveryRestrictions) : existing.delivery_restrictions,
+    holidayNotes !== undefined ? String(holidayNotes) : existing.holiday_notes,
     req.params.id
   );
-  logAudit(req.user!, 'CRM', 'UPDATE_CUSTOMER', 'Customer', String(req.params.id), String(existing.code), `Updated hold/status for ${existing.name}`, req.ip);
+  logAudit(req.user!, 'CRM', 'UPDATE_CUSTOMER', 'Customer', String(req.params.id), String(existing.code), `Updated customer profile & holiday schedule for ${existing.name}`, req.ip);
   res.json({ ok: true });
+});
+
+// --- GLOBAL SEARCH (Header Command Search) ---
+homeAndSalesRouter.get('/search/global', requireAuth, (req: AuthedRequest, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) {
+    res.json({ orders: [], invoices: [], customers: [], products: [] });
+    return;
+  }
+  const like = `%${q}%`;
+
+  const orders = hasPermission(req.user!, 'orders.read')
+    ? db
+        .prepare(
+          `SELECT so.id, so.order_number, so.status, so.order_date, c.name AS customer_name, w.name AS warehouse_name
+           FROM sales_orders so
+           JOIN customers c ON c.id = so.customer_id
+           JOIN warehouses w ON w.id = so.warehouse_id
+           WHERE so.deleted_at IS NULL AND (so.order_number LIKE ? OR c.name LIKE ? OR c.name_ar LIKE ?)
+           ORDER BY so.order_date DESC LIMIT 6`
+        )
+        .all(like, like, like)
+    : [];
+
+  const invoices = hasPermission(req.user!, 'finance.read')
+    ? db
+        .prepare(
+          `SELECT i.id, i.invoice_number, i.sales_order_id, i.sales_order_number, i.issue_date, i.payment_status, i.total_amount, c.name AS customer_name
+           FROM invoices i JOIN customers c ON c.id = i.customer_id
+           WHERE i.invoice_number LIKE ? OR i.sales_order_number LIKE ? OR c.name LIKE ?
+           ORDER BY i.issue_date DESC LIMIT 6`
+        )
+        .all(like, like, like)
+    : [];
+
+  const customers = hasPermission(req.user!, 'customers.read')
+    ? db
+        .prepare(
+          `SELECT id, code, name, name_ar, city, weekly_holiday, status
+           FROM customers WHERE deleted_at IS NULL AND (code LIKE ? OR name LIKE ? OR name_ar LIKE ? OR city LIKE ?)
+           ORDER BY code LIMIT 6`
+        )
+        .all(like, like, like, like)
+    : [];
+
+  const products = hasPermission(req.user!, 'products.read')
+    ? db
+        .prepare(
+          `SELECT p.id, p.code, p.search_name, p.name_ar, pb.barcode
+           FROM products p LEFT JOIN product_barcodes pb ON pb.product_id = p.id AND pb.is_primary = 1
+           WHERE p.deleted_at IS NULL AND (p.code LIKE ? OR p.search_name LIKE ? OR p.name_ar LIKE ? OR pb.barcode LIKE ?)
+           ORDER BY p.code LIMIT 6`
+        )
+        .all(like, like, like, like)
+    : [];
+
+  res.json(redactFinancialsForUser({ orders, invoices, customers, products }, req.user!));
 });
 
 // --- PRODUCTS & CATEGORIES ---

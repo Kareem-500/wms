@@ -187,6 +187,7 @@ logisticsFinanceRouter.get('/delivery', requireAuth, (req: AuthedRequest, res) =
     .prepare(
       `SELECT so.id, so.order_number, so.status, so.version, so.delivery_method, so.carrier_name, so.tracking_number, so.order_date,
               c.name AS customer_name, c.name_ar AS customer_name_ar, c.city AS customer_city, c.address AS customer_address,
+              c.weekly_holiday AS customer_weekly_holiday,
               sh.id AS shipping_order_id, sh.shipment_number, sh.bol_number, sh.dispatch_date, sh.driver_name, sh.total_cartons, sh.total_weight_kg
        FROM sales_orders so
        JOIN customers c ON c.id = so.customer_id
@@ -201,6 +202,11 @@ logisticsFinanceRouter.get('/delivery', requireAuth, (req: AuthedRequest, res) =
       .prepare('SELECT id, item_code, search_name, name_ar, ordered_qty, shipped_qty, delivered_qty FROM sales_order_lines WHERE sales_order_id = ?')
       .all(o.id);
     o.pod = db.prepare('SELECT * FROM delivery_confirmations WHERE sales_order_id = ? ORDER BY confirmed_at DESC LIMIT 1').get(o.id) || null;
+    const podPrintRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM print_jobs WHERE (order_number = ? OR reference_number = ?) AND document_type IN ('pod', 'delivery_note')")
+      .get(o.order_number, o.order_number) as { cnt: number };
+    o.pod_print_count = Number(podPrintRow?.cnt || 0);
+    o.pod_ready_for_print = Boolean(o.pod && ['Delivered', 'Partially Delivered'].includes(String(o.status)));
   }
 
   res.json(redactFinancialsForUser({ orders }, req.user!));
@@ -208,18 +214,49 @@ logisticsFinanceRouter.get('/delivery', requireAuth, (req: AuthedRequest, res) =
 
 logisticsFinanceRouter.post('/delivery/confirm', requireAuth, requirePermission('delivery.confirm'), (req: AuthedRequest, res) => {
   const { orderId, outcome, receivedBy, deliveryRep, supervisorName, deliveredQty, missingQty, damagedQty, notes } = req.body || {};
+  const idempotencyKey = String(req.body?.idempotencyKey || req.headers['x-idempotency-key'] || '').trim() || null;
+
   if (!orderId || !['Full Delivery', 'Partial Delivery', 'Returned'].includes(outcome) || !String(receivedBy || '').trim()) {
     res.status(400).json({ error: 'orderId, valid outcome, and receivedBy recipient name are required.' });
     return;
   }
 
   const out = withTransaction(() => {
+    if (idempotencyKey) {
+      const existingByKey = db
+        .prepare('SELECT id, outcome FROM delivery_confirmations WHERE idempotency_key = ?')
+        .get(idempotencyKey) as { id: string; outcome: string } | undefined;
+      if (existingByKey) {
+        return { ok: true as const, podId: existingByKey.id, outcome: existingByKey.outcome, invoiceNumber: null, idempotentReplay: true };
+      }
+    }
+
     const order = db.prepare('SELECT * FROM sales_orders WHERE id = ? AND deleted_at IS NULL').get(orderId) as
       | Record<string, any>
       | undefined;
     if (!order) return { ok: false as const, code: 404, error: 'Order not found' };
+
+    if (['Delivered', 'Closed'].includes(String(order.status))) {
+      return {
+        ok: false as const,
+        code: 422,
+        error: `Delivery has already been confirmed for ${order.order_number}. Duplicate delivery confirmation is blocked.`,
+      };
+    }
+
     if (!['Shipped', 'Partially Delivered'].includes(String(order.status))) {
       return { ok: false as const, code: 422, error: `Order must be Shipped to confirm delivery (current: ${order.status}).` };
+    }
+
+    const existingFullPod = db
+      .prepare("SELECT id FROM delivery_confirmations WHERE sales_order_id = ? AND outcome = 'Full Delivery' LIMIT 1")
+      .get(orderId) as { id: string } | undefined;
+    if (existingFullPod) {
+      return {
+        ok: false as const,
+        code: 422,
+        error: `Full Proof of Delivery (${existingFullPod.id}) already exists for ${order.order_number}.`,
+      };
     }
 
     const sh = db.prepare('SELECT * FROM shipping_orders WHERE sales_order_id = ?').get(orderId) as Record<string, any> | undefined;
@@ -232,10 +269,10 @@ logisticsFinanceRouter.post('/delivery/confirm', requireAuth, requirePermission(
     const dmgNum = Number(damagedQty || 0);
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-    const podId = `POD-${Date.now()}`;
+    const podId = `POD-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     db.prepare(
-      `INSERT INTO delivery_confirmations (id, shipping_order_id, sales_order_id, sales_order_number, delivery_date, received_by, delivery_rep, supervisor_name, delivered_qty, missing_qty, damaged_qty, outcome, notes, confirmed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO delivery_confirmations (id, shipping_order_id, sales_order_id, sales_order_number, delivery_date, received_by, delivery_rep, supervisor_name, delivered_qty, missing_qty, damaged_qty, outcome, notes, confirmed_at, idempotency_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       podId,
       sh.id,
@@ -250,7 +287,8 @@ logisticsFinanceRouter.post('/delivery/confirm', requireAuth, requirePermission(
       dmgNum,
       outcome,
       notes || '',
-      now
+      now,
+      idempotencyKey
     );
 
     db.prepare(
@@ -743,7 +781,9 @@ logisticsFinanceRouter.post('/purchasing/three-way-match/:id/approve', requireAu
 logisticsFinanceRouter.get('/finance/summary', requireAuth, requirePermission('finance.read'), (_req, res) => {
   const invoices = db
     .prepare(
-      `SELECT i.*, c.name AS customer_name, c.name_ar AS customer_name_ar
+      `SELECT i.*, c.name AS customer_name, c.name_ar AS customer_name_ar,
+              c.weekly_holiday AS customer_weekly_holiday,
+              c.special_non_delivery_dates AS customer_special_non_delivery_dates
        FROM invoices i JOIN customers c ON c.id = i.customer_id
        ORDER BY i.issue_date DESC, i.id DESC`
     )
@@ -862,11 +902,30 @@ logisticsFinanceRouter.get('/print/history', requireAuth, (req, res) => {
 });
 
 logisticsFinanceRouter.post('/print/log', requireAuth, requirePermission('print.execute'), (req: AuthedRequest, res) => {
-  const { documentType, orderNumber, referenceNumber, paperSize, copies, printerName } = req.body || {};
+  const { documentType, orderNumber, referenceNumber, paperSize, copies, printerName, batchId } = req.body || {};
+  const idempotencyKey = String(req.body?.idempotencyKey || req.headers['x-idempotency-key'] || '').trim() || null;
+
   if (!documentType || !referenceNumber) {
     res.status(400).json({ error: 'documentType and referenceNumber are required.' });
     return;
   }
+
+  if (idempotencyKey) {
+    const existing = db.prepare('SELECT id, printed_at, document_version, is_reprint FROM print_jobs WHERE idempotency_key = ?').get(idempotencyKey) as
+      | { id: string; printed_at: string; document_version: number; is_reprint: number }
+      | undefined;
+    if (existing) {
+      res.status(200).json({
+        id: existing.id,
+        printedAt: existing.printed_at,
+        documentVersion: existing.document_version,
+        isReprint: Boolean(existing.is_reprint),
+        idempotentReplay: true,
+      });
+      return;
+    }
+  }
+
   const id = `PRT-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
   const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
@@ -877,18 +936,20 @@ logisticsFinanceRouter.post('/print/log', requireAuth, requirePermission('print.
   const isReprint = documentVersion > 1 ? 1 : 0;
 
   db.prepare(
-    `INSERT INTO print_jobs (id, document_type, order_number, reference_number, paper_size, copies, printer_name, document_version, is_reprint, printed_by_id, printed_by_name, printed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO print_jobs (id, document_type, order_number, reference_number, paper_size, copies, printer_name, document_version, is_reprint, batch_id, idempotency_key, printed_by_id, printed_by_name, printed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     String(documentType),
     orderNumber || null,
     String(referenceNumber),
-    paperSize || 'A4',
+    paperSize || 'Standard',
     Math.max(1, Number(copies || 1)),
-    printerName || 'APT-WH-Laser-01',
+    printerName || 'Browser Print',
     documentVersion,
     isReprint,
+    batchId || null,
+    idempotencyKey,
     req.user!.id,
     req.user!.name,
     now
@@ -901,24 +962,132 @@ logisticsFinanceRouter.post('/print/log', requireAuth, requirePermission('print.
     'PrintJob',
     id,
     String(referenceNumber),
-    `${isReprint ? 'Reprint v' + documentVersion : 'Initial print v1'} of ${documentType} (${paperSize || 'A4'} x${copies || 1})`,
+    `${isReprint ? 'Reprint v' + documentVersion : 'Initial print v1'} of ${documentType}${batchId ? ` [Batch ${batchId}]` : ''}`,
     req.ip
   );
   res.status(201).json({ id, printedAt: now, documentVersion, isReprint: Boolean(isReprint) });
 });
 
-function buildContextualPrintPayload(docType: string, refId: string, user: NonNullable<AuthedRequest['user']>) {
+logisticsFinanceRouter.post('/print/log/batch', requireAuth, requirePermission('print.execute'), (req: AuthedRequest, res) => {
+  const { documentType, items, batchId, copies, printerName } = req.body || {};
+  const idempotencyKey = String(req.body?.idempotencyKey || req.headers['x-idempotency-key'] || '').trim() || null;
+
+  if (!documentType || !Array.isArray(items) || items.length === 0) {
+    res.status(400).json({ error: 'documentType and non-empty items array are required.' });
+    return;
+  }
+
+  const resolvedBatchId = String(batchId || `BATCH-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`);
+
+  if (idempotencyKey) {
+    const existingBatch = db
+      .prepare('SELECT id, reference_number, document_version, printed_at FROM print_jobs WHERE idempotency_key LIKE ?')
+      .all(`${idempotencyKey}:%`) as Array<Record<string, any>>;
+    if (existingBatch.length > 0) {
+      res.status(200).json({
+        batchId: resolvedBatchId,
+        loggedCount: existingBatch.length,
+        jobs: existingBatch,
+        idempotentReplay: true,
+      });
+      return;
+    }
+  }
+
+  const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+  const jobs: Array<{ id: string; referenceNumber: string; documentVersion: number; isReprint: boolean }> = [];
+
+  withTransaction(() => {
+    items.forEach((item: { orderNumber?: string; referenceNumber?: string }, idx: number) => {
+      const refNum = String(item.referenceNumber || item.orderNumber || '').trim();
+      if (!refNum) return;
+      const prevRow = db
+        .prepare('SELECT COUNT(*) AS cnt FROM print_jobs WHERE document_type = ? AND reference_number = ?')
+        .get(String(documentType), refNum) as { cnt: number };
+      const documentVersion = Number(prevRow?.cnt || 0) + 1;
+      const isReprint = documentVersion > 1 ? 1 : 0;
+      const id = `PRT-${Date.now()}-${idx}-${crypto.randomBytes(2).toString('hex')}`;
+      const itemKey = idempotencyKey ? `${idempotencyKey}:${idx}:${refNum}` : null;
+
+      db.prepare(
+        `INSERT INTO print_jobs (id, document_type, order_number, reference_number, paper_size, copies, printer_name, document_version, is_reprint, batch_id, idempotency_key, printed_by_id, printed_by_name, printed_at)
+         VALUES (?, ?, ?, ?, 'Standard', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        String(documentType),
+        item.orderNumber || refNum,
+        refNum,
+        Math.max(1, Number(copies || 1)),
+        printerName || 'Browser Print',
+        documentVersion,
+        isReprint,
+        resolvedBatchId,
+        itemKey,
+        req.user!.id,
+        req.user!.name,
+        now
+      );
+      jobs.push({ id, referenceNumber: refNum, documentVersion, isReprint: Boolean(isReprint) });
+    });
+
+    logAudit(
+      req.user!,
+      'Printing',
+      'BATCH_PRINT_DOCUMENTS',
+      'PrintBatch',
+      resolvedBatchId,
+      resolvedBatchId,
+      `Batch printed ${jobs.length} ${documentType} document(s)`,
+      req.ip
+    );
+  });
+
+  res.status(201).json({ batchId: resolvedBatchId, loggedCount: jobs.length, printedAt: now, jobs });
+});
+
+function buildContextualPrintPayload(docTypeRaw: string, refId: string, user: NonNullable<AuthedRequest['user']>) {
+  const docType = docTypeRaw === 'delivery_note' ? 'pod' : docTypeRaw;
   const financialDocs = new Set(['proforma_invoice', 'customer_invoice']);
   if (financialDocs.has(docType) && !canViewFinancialAmounts(user)) {
     return { status: 403 as const, error: 'Financial document printing is restricted for this department.' };
   }
 
   if (docType === 'stock_transfer') {
-    const trf = db.prepare('SELECT * FROM transfers WHERE id = ? OR transfer_number = ?').get(refId, refId) as Record<string, any> | undefined;
+    const trf = db
+      .prepare(
+        `SELECT t.*, fw.name AS from_warehouse_name, fw.code AS from_warehouse_code,
+                tw.name AS to_warehouse_name, tw.code AS to_warehouse_code
+         FROM transfers t
+         LEFT JOIN warehouses fw ON fw.id = t.from_warehouse_id
+         LEFT JOIN warehouses tw ON tw.id = t.to_warehouse_id
+         WHERE t.id = ? OR t.transfer_number = ?`
+      )
+      .get(refId, refId) as Record<string, any> | undefined;
     if (!trf) return { status: 404 as const, error: 'Transfer not found.' };
     const lines = db.prepare('SELECT * FROM transfer_lines WHERE transfer_id = ?').all(trf.id);
     const printHistory = db.prepare('SELECT * FROM print_jobs WHERE document_type = ? AND reference_number = ? ORDER BY printed_at DESC').all(docType, trf.transfer_number);
     return { status: 200 as const, data: { docType, referenceNumber: trf.transfer_number, transfer: trf, lines, printHistory } };
+  }
+
+  if (docType === 'container_receiving_report') {
+    const po = db
+      .prepare(
+        `SELECT po.*, s.code AS supplier_code, s.name AS supplier_name, s.name_ar AS supplier_name_ar, s.city AS supplier_city,
+                w.code AS warehouse_code, w.name AS warehouse_name, w.name_ar AS warehouse_name_ar, w.address AS warehouse_address
+         FROM purchase_orders po
+         JOIN suppliers s ON s.id = po.supplier_id
+         JOIN warehouses w ON w.id = po.warehouse_id
+         WHERE po.id = ? OR po.po_number = ?`
+      )
+      .get(refId, refId) as Record<string, any> | undefined;
+    if (!po) return { status: 404 as const, error: 'Purchase Order / Receiving document not found.' };
+    const lines = db.prepare('SELECT * FROM purchase_order_lines WHERE purchase_order_id = ?').all(po.id);
+    const grnRef = `GRN-${String(po.po_number).replace('PO-', '')}`;
+    const printHistory = db
+      .prepare('SELECT * FROM print_jobs WHERE document_type = ? AND (reference_number = ? OR order_number = ?) ORDER BY printed_at DESC')
+      .all(docType, grnRef, po.po_number);
+    const payload = { docType, referenceNumber: grnRef, purchaseOrder: po, lines, printHistory };
+    return { status: 200 as const, data: redactFinancialsForUser(payload, user) };
   }
 
   if (docType === 'return_receipt') {
@@ -931,17 +1100,27 @@ function buildContextualPrintPayload(docType: string, refId: string, user: NonNu
     return { status: 200 as const, data: redactFinancialsForUser({ docType, referenceNumber: rma.rma_number, rma, lines, printHistory }, user) };
   }
 
+  // Allow resolving by invoice id/number as well as sales order id/number
+  let resolvedOrderId = refId;
+  const invLookup = db
+    .prepare('SELECT sales_order_id FROM invoices WHERE id = ? OR invoice_number = ? LIMIT 1')
+    .get(refId, refId) as { sales_order_id: string } | undefined;
+  if (invLookup?.sales_order_id) {
+    resolvedOrderId = invLookup.sales_order_id;
+  }
+
   const order = db
     .prepare(
       `SELECT so.*, c.code AS customer_code, c.name AS customer_name, c.name_ar AS customer_name_ar,
               c.address AS customer_address, c.city AS customer_city, c.phone AS customer_phone, c.tax_number AS customer_tax,
+              c.weekly_holiday AS customer_weekly_holiday, c.delivery_restrictions AS customer_delivery_restrictions,
               w.name AS warehouse_name, w.name_ar AS warehouse_name_ar, w.address AS warehouse_address
        FROM sales_orders so
        JOIN customers c ON c.id = so.customer_id
        JOIN warehouses w ON w.id = so.warehouse_id
        WHERE (so.id = ? OR so.order_number = ?) AND so.deleted_at IS NULL`
     )
-    .get(refId, refId) as Record<string, any> | undefined;
+    .get(resolvedOrderId, resolvedOrderId) as Record<string, any> | undefined;
 
   if (!order) return { status: 404 as const, error: 'Sales order not found.' };
 
@@ -957,14 +1136,31 @@ function buildContextualPrintPayload(docType: string, refId: string, user: NonNu
     c.items = db.prepare('SELECT * FROM carton_items WHERE carton_id = ?').all(c.id);
   }
   const shipping = db.prepare('SELECT * FROM shipping_orders WHERE sales_order_id = ?').get(order.id) || null;
-  const pod = db.prepare('SELECT * FROM delivery_confirmations WHERE sales_order_id = ? ORDER BY confirmed_at DESC LIMIT 1').get(order.id) || null;
+  const pod = db.prepare('SELECT * FROM delivery_confirmations WHERE sales_order_id = ? ORDER BY confirmed_at DESC LIMIT 1').get(order.id) as
+    | Record<string, any>
+    | undefined;
   const invoice = db.prepare('SELECT * FROM invoices WHERE sales_order_id = ? ORDER BY issue_date DESC LIMIT 1').get(order.id) || null;
+
+  // STRICT WORKFLOW GATE: POD document generation & printing is ONLY allowed AFTER delivery confirmation
+  if (docType === 'pod') {
+    const validDeliveryStatus = ['Delivered', 'Partially Delivered', 'Closed'].includes(String(order.status));
+    if (!pod || !validDeliveryStatus) {
+      return {
+        status: 422 as const,
+        error: `Proof of Delivery (POD) cannot be generated or printed before delivery confirmation is completed (current status: ${order.status}).`,
+      };
+    }
+  }
 
   const refNumber =
     docType === 'picking_list'
       ? (picking?.picking_number as string) || order.order_number
       : docType === 'bill_of_lading'
       ? ((shipping as Record<string, any> | null)?.bol_number as string) || order.order_number
+      : docType === 'delivery_permission'
+      ? `DPR-${String(order.order_number).replace('SO-', '')}`
+      : docType === 'pod'
+      ? (pod?.id as string) || `POD-${order.order_number}`
       : docType === 'customer_invoice' || docType === 'proforma_invoice'
       ? ((invoice as Record<string, any> | null)?.invoice_number as string) || order.order_number
       : order.order_number;
@@ -973,7 +1169,15 @@ function buildContextualPrintPayload(docType: string, refId: string, user: NonNu
     .prepare('SELECT * FROM print_jobs WHERE order_number = ? OR reference_number = ? ORDER BY printed_at DESC')
     .all(order.order_number, refNumber);
 
-  const isInternalWarehouseDoc = ['picking_list', 'packing_list', 'carton_labels', 'bill_of_lading', 'delivery_note'].includes(docType);
+  const isInternalWarehouseDoc = [
+    'picking_list',
+    'packing_list',
+    'carton_labels',
+    'bill_of_lading',
+    'delivery_permission',
+    'pod',
+  ].includes(docType);
+
   const rawPayload = {
     docType,
     referenceNumber: refNumber,
@@ -982,7 +1186,7 @@ function buildContextualPrintPayload(docType: string, refId: string, user: NonNu
     picking: picking || null,
     cartons,
     shipping,
-    pod,
+    pod: pod || null,
     invoice,
     printHistory,
   };
@@ -1031,19 +1235,29 @@ logisticsFinanceRouter.post('/print/documents/batch', requireAuth, requirePermis
     return;
   }
 
+  const uniqueRefs = Array.from(new Set(refIds.map((r) => String(r).trim()).filter(Boolean)));
+  const batchId = `BATCH-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
   const documents: unknown[] = [];
   const skipped: Array<{ refId: string; reason: string }> = [];
 
-  for (const r of refIds) {
-    const result = buildContextualPrintPayload(String(docType), String(r), req.user!);
+  for (const r of uniqueRefs) {
+    const result = buildContextualPrintPayload(String(docType), r, req.user!);
     if (result.status === 200) {
       documents.push(result.data);
     } else {
-      skipped.push({ refId: String(r), reason: result.error });
+      skipped.push({ refId: r, reason: result.error });
     }
   }
 
-  res.json({ docType, documents, skipped });
+  res.json({
+    docType,
+    batchId,
+    requestedCount: uniqueRefs.length,
+    readyCount: documents.length,
+    skippedCount: skipped.length,
+    documents,
+    skipped,
+  });
 });
 
 // --- 16 OPERATIONAL & FINANCIAL REPORTS ---

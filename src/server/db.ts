@@ -917,14 +917,27 @@ export function initSchemaAndSeed(): void {
   ensureColumn('picking_lines', 'picked_at', 'TEXT');
   ensureColumn('picking_lines', 'picking_session_id', 'TEXT');
 
+  ensureColumn('customers', 'weekly_holiday', "TEXT NOT NULL DEFAULT 'Friday'");
+  ensureColumn('customers', 'delivery_schedule', `TEXT NOT NULL DEFAULT '["Sunday","Monday","Tuesday","Wednesday","Thursday","Saturday"]'`);
+  ensureColumn('customers', 'special_non_delivery_dates', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn('customers', 'delivery_restrictions', 'TEXT');
+  ensureColumn('customers', 'holiday_notes', 'TEXT');
+
+  ensureColumn('delivery_confirmations', 'idempotency_key', 'TEXT');
+
   ensureColumn('print_jobs', 'document_version', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('print_jobs', 'is_reprint', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('print_jobs', 'batch_id', 'TEXT');
+  ensureColumn('print_jobs', 'idempotency_key', 'TEXT');
 
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_inv_tx_idempotency ON inventory_transactions(idempotency_key) WHERE idempotency_key IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pod_idempotency ON delivery_confirmations(idempotency_key) WHERE idempotency_key IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_print_jobs_idempotency ON print_jobs(idempotency_key) WHERE idempotency_key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_batches_prod_exp ON item_batches(product_id, expiry_date);
     CREATE INDEX IF NOT EXISTS idx_cycle_tasks_status ON cycle_count_tasks(status, warehouse_id);
     CREATE INDEX IF NOT EXISTS idx_vendor_inv_po ON vendor_invoices(purchase_order_id);
+    CREATE INDEX IF NOT EXISTS idx_customers_weekly_holiday ON customers(weekly_holiday);
 
     CREATE TRIGGER IF NOT EXISTS trg_immutable_ledger_update
     BEFORE UPDATE ON inventory_transactions
@@ -1550,6 +1563,63 @@ function migrateAndEnsureOperationalData(): void {
       const insVI = db.prepare(`INSERT INTO vendor_invoices (id, invoice_number, purchase_order_id, po_number, grn_ref, supplier_id, po_amount, grn_amount, invoice_amount, variance_amount, match_status, created_by, created_at, approved_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       insVI.run('VINV-001', 'VINV-2026-0001', 'PO-02', 'PO-2026-0002', 'GRN-2026-0002', 'SUP-002', 95000, 95000, 95000, 0, 'MATCHED', 'Rania Shoukry', '2026-12-01 11:15', 'Rania Shoukry');
       insVI.run('VINV-002', 'VINV-2026-0002', 'PO-01', 'PO-2026-0001', 'GRN-PENDING', 'SUP-001', 178000, 0, 178000, 178000, 'VARIANCE_HOLD', 'Rania Shoukry', '2026-12-02 10:00', null);
+    }
+
+    // Seed varied Customer Weekly Holidays & Delivery Schedules if not yet personalized
+    const custHolidayConfigured = db
+      .prepare("SELECT COUNT(*) AS cnt FROM customers WHERE holiday_notes IS NOT NULL AND holiday_notes != ''")
+      .get() as { cnt: number };
+    if (custHolidayConfigured.cnt === 0) {
+      const holidaySeeds: Array<[string, string, string, string, string, string]> = [
+        [
+          'CUST-001',
+          'Friday',
+          JSON.stringify(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Saturday']),
+          JSON.stringify(['2026-12-25', '2027-01-01']),
+          'Gate closes at 15:00; forklift appointment required for pallets > 500kg',
+          'Closed Fridays; annual stocktake Dec 25',
+        ],
+        [
+          'CUST-002',
+          'Sunday',
+          JSON.stringify(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']),
+          JSON.stringify(['2026-12-31']),
+          'No heavy trucks after 17:00',
+          'Weekly warehouse holiday on Sunday',
+        ],
+        [
+          'CUST-003',
+          'Saturday',
+          JSON.stringify(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday']),
+          JSON.stringify(['2026-12-18']),
+          'Dock B receiving only 08:00-14:00',
+          'Closed Saturdays; plant maintenance Dec 18',
+        ],
+        [
+          'CUST-004',
+          'Thursday',
+          JSON.stringify(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Saturday']),
+          JSON.stringify([]),
+          'Requires stamped delivery permission at security gate',
+          'Closed Thursdays & Fridays',
+        ],
+        [
+          'CUST-005',
+          'Friday',
+          JSON.stringify(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday']),
+          JSON.stringify(['2026-12-20']),
+          'Call receiving supervisor 1 hour before arrival',
+          'Standard Friday holiday; regional shutdown Dec 20',
+        ],
+      ];
+      const updCustHol = db.prepare(
+        `UPDATE customers
+         SET weekly_holiday = ?, delivery_schedule = ?, special_non_delivery_dates = ?, delivery_restrictions = ?, holiday_notes = ?
+         WHERE id = ?`
+      );
+      for (const [cid, wh, sched, special, restr, hNotes] of holidaySeeds) {
+        updCustHol.run(wh, sched, special, restr, hNotes, cid);
+      }
     }
   });
 }

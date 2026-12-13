@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { apiRequest, getApiBaseUrl, setApiBaseUrl, setAuthToken } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
+import { ButtonSpinner } from '../ui/LoadingSpinner';
 
 interface LoginViewProps {
   requiresAdminSetup: boolean;
@@ -62,13 +63,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
       setLoading(true);
       try {
-        const res = await apiRequest<{ token: string }>('/auth/bootstrap-admin', {
+        const res = await apiRequest<{ token: string; user?: AuthUser }>('/auth/bootstrap-admin', {
           method: 'POST',
           body: { password },
         });
         setAuthToken(res.token);
-        const me = await apiRequest<{ user: AuthUser }>('/auth/me');
-        onAuthenticated(me.user);
+        const authedUser = res.user || (await apiRequest<{ user: AuthUser }>('/auth/me')).user;
+        onAuthenticated(authedUser);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Initialization failed');
       } finally {
@@ -79,13 +80,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     setLoading(true);
     try {
-      const res = await apiRequest<{ token: string }>('/auth/login', {
+      const res = await apiRequest<{ token: string; user?: AuthUser }>('/auth/login', {
         method: 'POST',
         body: { email, password },
       });
       setAuthToken(res.token);
-      const me = await apiRequest<{ user: AuthUser }>('/auth/me');
-      onAuthenticated(me.user);
+      const authedUser = res.user || (await apiRequest<{ user: AuthUser }>('/auth/me')).user;
+      onAuthenticated(authedUser);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign in failed');
     } finally {
@@ -98,8 +99,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E5E7EB] rounded-lg overflow-hidden">
         <div className="px-6 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
           <div>
-            <div className="text-base font-bold tracking-tight text-[#1F2937]">APT WMS</div>
-            <div className="text-xs text-[#6B7280] mt-0.5">{t.companyName}</div>
+            <div className="text-base font-bold tracking-tight text-[#0F172A]">APT ERP + WMS</div>
+            <div className="text-xs text-[#64748B] mt-0.5">{t.companyName}</div>
           </div>
           <button
             type="button"
@@ -214,9 +215,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 rounded bg-[#1F2937] hover:bg-[#111827] text-white text-sm font-medium transition-colors disabled:opacity-50"
+            className="w-full h-10 px-4 rounded-lg bg-[#0F172A] hover:bg-[#334155] text-white text-sm font-medium transition-colors disabled:opacity-60 inline-flex items-center justify-center gap-2"
           >
-            {loading ? t.loading : requiresAdminSetup ? t.activateAdmin : t.signIn}
+            {loading ? <ButtonSpinner light /> : requiresAdminSetup ? t.activateAdmin : t.signIn}
           </button>
         </form>
 
