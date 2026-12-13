@@ -244,10 +244,10 @@ export default function App() {
     setActiveModule('invoices_all');
   };
 
-  const handlePrintContextual = (refs: string | string[], docType: string, titleHint?: string) => {
+  const handlePrintContextual = (refs: string | string[], docType: string, titleHint?: string, documentInstanceId?: string) => {
     const refArray = Array.isArray(refs) ? refs : [refs];
-    if (refArray.length === 0) return;
-    setContextualPrintTarget({ docType, refs: refArray, titleHint });
+    if (refArray.length === 0 && !documentInstanceId) return;
+    setContextualPrintTarget({ docType, refs: refArray, titleHint, documentInstanceId });
   };
 
   if (!sessionChecked || !authStatus) {
@@ -352,12 +352,22 @@ export default function App() {
         )}
         {isMounted('inventory') && (
           <div className={activeModule === 'inventory' ? 'block' : 'hidden'}>
-            <InventoryLedgerView user={user} lang={lang} activeWarehouseId={activeWarehouseId} />
+            <InventoryLedgerView
+              user={user}
+              lang={lang}
+              activeWarehouseId={activeWarehouseId}
+              onOpenPrint={(refs, docType, hint) => handlePrintContextual(refs, docType, hint)}
+            />
           </div>
         )}
         {isMounted('wms') && (
           <div className={activeModule === 'wms' ? 'block' : 'hidden'}>
-            <WMSLocationsView user={user} lang={lang} activeWarehouseId={activeWarehouseId} />
+            <WMSLocationsView
+              user={user}
+              lang={lang}
+              activeWarehouseId={activeWarehouseId}
+              onOpenPrint={(refs, docType, hint) => handlePrintContextual(refs, docType, hint)}
+            />
           </div>
         )}
         {isMounted('warehouses_workspace') && (
@@ -376,7 +386,7 @@ export default function App() {
             <TransfersView
               user={user}
               lang={lang}
-              onPrintTransfer={(trfNum) => handlePrintContextual(trfNum, 'stock_transfer')}
+              onPrintTransfer={(trfNum, docType) => handlePrintContextual(trfNum, docType || 'stock_transfer')}
             />
           </div>
         )}
@@ -432,7 +442,7 @@ export default function App() {
             <PurchasingView
               user={user}
               lang={lang}
-              onPrintReceivingReport={(poNum) => handlePrintContextual(poNum, 'container_receiving_report')}
+              onPrintReceivingReport={(poNum, docType) => handlePrintContextual(poNum, docType || 'warehouse_receiving_report')}
             />
           </div>
         )}
@@ -447,7 +457,12 @@ export default function App() {
         )}
         {isMounted('reports') && (
           <div className={activeModule === 'reports' ? 'block' : 'hidden'}>
-            <ReportsView user={user} lang={lang} activeWarehouseId={activeWarehouseId} />
+            <ReportsView
+              user={user}
+              lang={lang}
+              activeWarehouseId={activeWarehouseId}
+              onOpenPrint={(refs, docType, hint, docInstanceId) => handlePrintContextual(refs, docType, hint, docInstanceId)}
+            />
           </div>
         )}
         {isMounted('admin') && (

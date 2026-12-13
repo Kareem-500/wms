@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { History, Printer, X } from 'lucide-react';
-import { apiRequest, formatMoney } from '../../services/api';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, FileCheck2, History, Printer, RotateCcw, X } from 'lucide-react';
+import { apiRequest } from '../../services/api';
 import { DOCUMENT_TEMPLATES, getDocumentTemplate, normalizeDocumentType } from '../../services/documentTemplates';
+import { buildStandaloneDocumentHtml, exportPrintReadyHtml, printIsolatedHtml } from '../../services/isolatedPrintEngine';
 import { AuthUser, Language } from '../../types';
 import { ButtonSpinner, CenteredSpinner } from '../ui/LoadingSpinner';
 
@@ -9,6 +10,7 @@ export interface ContextualPrintTarget {
   docType: string;
   refs: string[]; // 1 ref for single-doc, >1 refs for batch print
   titleHint?: string;
+  documentInstanceId?: string; // If set, loads exact immutable snapshot from /documents/:id
 }
 
 interface ContextualPrintModalProps {
@@ -28,10 +30,13 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
 }) => {
   const [docType, setDocType] = useState(normalizeDocumentType(target?.docType || 'sales_order'));
   const [documents, setDocuments] = useState<Array<Record<string, any>>>([]);
+  const [instanceMeta, setInstanceMeta] = useState<Record<string, any> | null>(null);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [skipped, setSkipped] = useState<Array<{ refId: string; reason: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [printing, setPrinting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState('');
   const [printSuccessMsg, setPrintSuccessMsg] = useState('');
@@ -44,11 +49,36 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
       user.departmentCode === 'Administration' ||
       user.departmentCode === 'Management');
 
+  const canGenerateSnapshot = user.permissions.includes('documents.generate') || user.departmentCode === 'Administration';
+  const canReprint = user.permissions.includes('print.reprint') || user.departmentCode === 'Administration';
+
   const currentTemplate = getDocumentTemplate(docType);
   const entityFilteredTemplates = DOCUMENT_TEMPLATES.filter((d) => {
     if (d.financeOnly && !canViewFinance) return false;
     return d.entityType === currentTemplate.entityType;
   });
+
+  const loadSnapshotById = async (instanceId: string) => {
+    setLoading(true);
+    setError('');
+    setPrintSuccessMsg('');
+    setSkipped([]);
+    setBatchId(null);
+    try {
+      const res = await apiRequest<{ instance: Record<string, any>; snapshot: Record<string, any> }>(
+        `/documents/${encodeURIComponent(instanceId)}`
+      );
+      setInstanceMeta(res.instance);
+      setDocType(normalizeDocumentType(String(res.instance.document_type || 'sales_order')));
+      setDocuments([res.snapshot]);
+    } catch (err) {
+      setDocuments([]);
+      setInstanceMeta(null);
+      setError(err instanceof Error ? err.message : 'Unable to load immutable document snapshot');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const loadDocuments = async (dtRaw: string, refs: string[]) => {
     if (!refs || refs.length === 0) return;
@@ -58,6 +88,7 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
     setPrintSuccessMsg('');
     setSkipped([]);
     setBatchId(null);
+    setInstanceMeta(null);
     try {
       if (refs.length === 1) {
         const doc = await apiRequest<Record<string, any>>(`/print/document/${dt}/${encodeURIComponent(refs[0])}`);
@@ -85,14 +116,18 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
 
   useEffect(() => {
     if (!target) return;
-    const normalized = normalizeDocumentType(target.docType);
-    const safeDoc =
-      !canViewFinance && ['proforma_invoice', 'customer_invoice'].includes(normalized)
-        ? 'sales_order'
-        : normalized;
-    setDocType(safeDoc);
     setShowHistory(false);
-    loadDocuments(safeDoc, target.refs);
+    if (target.documentInstanceId) {
+      loadSnapshotById(target.documentInstanceId);
+    } else {
+      const normalized = normalizeDocumentType(target.docType);
+      const safeDoc =
+        !canViewFinance && ['proforma_invoice', 'customer_invoice'].includes(normalized)
+          ? 'sales_order'
+          : normalized;
+      setDocType(safeDoc);
+      loadDocuments(safeDoc, target.refs);
+    }
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -100,15 +135,84 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
     return () => window.removeEventListener('keydown', onEsc);
   }, [target]);
 
+  const isolatedHtml = useMemo(() => {
+    if (documents.length === 0) return '';
+    return buildStandaloneDocumentHtml(documents, lang, user.name, canViewFinance);
+  }, [documents, lang, user.name, canViewFinance]);
+
   if (!target) return null;
 
-  const isBatch = target.refs.length > 1;
+  const isSnapshotMode = Boolean(target.documentInstanceId || instanceMeta);
+  const isBatch = target.refs.length > 1 && !isSnapshotMode;
   const combinedHistory: Array<Record<string, any>> = documents.flatMap((d) =>
     Array.isArray(d.printHistory) ? d.printHistory : []
   );
 
+  const isCancelledInstance = instanceMeta?.status === 'Cancelled';
+  const isReprintBlocked =
+    Boolean(instanceMeta) &&
+    (Number(instanceMeta?.print_attempts || 0) > 0 || instanceMeta?.status === 'Printed') &&
+    !canReprint;
+
+  const handleSaveSnapshot = async () => {
+    if (!target.refs[0] || savingSnapshot || isBatch) return;
+    setSavingSnapshot(true);
+    setError('');
+    try {
+      const res = await apiRequest<{ instance: Record<string, any>; snapshot: Record<string, any> }>('/documents/generate', {
+        method: 'POST',
+        body: { docType, refId: target.refs[0] },
+      });
+      setInstanceMeta(res.instance);
+      setDocuments([res.snapshot]);
+      setPrintSuccessMsg(
+        lang === 'ar'
+          ? `تم حفظ نسخة مستند ثابتة (${res.instance.document_number}).`
+          : `Immutable document snapshot saved (${res.instance.document_number}).`
+      );
+      onPrinted?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save document snapshot');
+    } finally {
+      setSavingSnapshot(false);
+    }
+  };
+
+  const handleRetryFailed = async () => {
+    if (skipped.length === 0 || retrying) return;
+    setRetrying(true);
+    setError('');
+    try {
+      const res = await apiRequest<{
+        batchId: string;
+        documents: Array<Record<string, any>>;
+        skipped: Array<{ refId: string; reason: string }>;
+      }>('/print/documents/batch/retry', {
+        method: 'POST',
+        body: {
+          docType,
+          failedRefIds: skipped.map((s) => s.refId),
+          originalBatchId: batchId,
+        },
+      });
+      if (res.documents?.length) {
+        setDocuments((prev) => [...prev, ...res.documents]);
+      }
+      setSkipped(res.skipped || []);
+      setPrintSuccessMsg(
+        lang === 'ar'
+          ? `تمت إعادة المحاولة: نجح ${res.documents?.length || 0} وتبقى ${res.skipped?.length || 0}.`
+          : `Retry finished: ${res.documents?.length || 0} recovered, ${res.skipped?.length || 0} still skipped.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Retry failed');
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const handlePrintNow = async () => {
-    if (documents.length === 0 || printLockRef.current) return;
+    if (documents.length === 0 || !isolatedHtml || printLockRef.current || isCancelledInstance || isReprintBlocked) return;
     printLockRef.current = true;
     setPrinting(true);
     setError('');
@@ -116,7 +220,22 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
     const idempotencyKey = `PRT-${docType}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
     try {
-      if (documents.length > 1) {
+      if (instanceMeta?.id) {
+        const res = await apiRequest<{ status: string; printAttempts: number; isReprint: boolean }>(
+          `/documents/${encodeURIComponent(String(instanceMeta.id))}/print`,
+          {
+            method: 'POST',
+            idempotencyKey,
+            body: { copies: 1, printerName: 'Isolated Document Print', idempotencyKey },
+          }
+        );
+        setInstanceMeta((prev) => (prev ? { ...prev, status: res.status, print_attempts: res.printAttempts } : prev));
+        setPrintSuccessMsg(
+          lang === 'ar'
+            ? `تم تسجيل الطباعة للمستند ${instanceMeta.document_number}.`
+            : `Print recorded for ${instanceMeta.document_number} (Attempt #${res.printAttempts}).`
+        );
+      } else if (documents.length > 1) {
         const items = documents.map((d) => ({
           orderNumber: String(d.order?.order_number || d.purchaseOrder?.po_number || d.transfer?.transfer_number || d.referenceNumber),
           referenceNumber: String(d.referenceNumber || d.order?.order_number || ''),
@@ -130,7 +249,7 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
             idempotencyKey,
             items,
             copies: 1,
-            printerName: 'Browser Print',
+            printerName: 'Isolated Document Print',
           },
         });
         setPrintSuccessMsg(
@@ -150,59 +269,86 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
             documentType: docType,
             orderNumber: orderNum,
             referenceNumber: String(docData.referenceNumber || orderNum),
+            paperSize: `${currentTemplate.paperSize} ${currentTemplate.orientation}`,
             copies: 1,
-            printerName: 'Browser Print',
+            printerName: 'Isolated Document Print',
             idempotencyKey,
           },
         });
+        setPrintSuccessMsg(lang === 'ar' ? 'تم إرسال المستند للطباعة المعزولة.' : 'Document sent to isolated print renderer.');
       }
+
       onPrinted?.();
-    } catch {
-      // Allow browser print even if temporary network issue prevents audit write
+      await printIsolatedHtml(isolatedHtml);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to execute document print');
     } finally {
-      window.print();
-      setTimeout(() => {
-        printLockRef.current = false;
-        setPrinting(false);
-      }, 400);
+      printLockRef.current = false;
+      setPrinting(false);
     }
+  };
+
+  const handleExportHtml = () => {
+    if (!isolatedHtml) return;
+    const refPart = instanceMeta?.document_number || documents[0]?.referenceNumber || docType;
+    exportPrintReadyHtml(isolatedHtml, `${docType}-${refPart}.html`);
   };
 
   return (
     <div
-      className="print-modal-root fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3"
+      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3"
       onClick={onClose}
     >
       <div
-        className="print-modal-panel bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl"
+        className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl w-full max-w-5xl max-h-[93vh] flex flex-col overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Contextual Print Toolbar (Never printed) */}
-        <div className="no-print px-5 py-3 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3 bg-[#FFFFFF]">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              value={docType}
-              onChange={(e) => {
-                const next = normalizeDocumentType(e.target.value);
-                setDocType(next);
-                loadDocuments(next, target.refs);
-              }}
-              className="h-8 px-2.5 text-xs border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] text-[#0F172A] font-medium"
-            >
-              {entityFilteredTemplates.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {lang === 'ar' ? d.ar : d.en}
-                </option>
-              ))}
-            </select>
+        {/* Contextual Print Toolbar — Completely isolated from print output */}
+        <div className="px-5 py-3 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3 bg-[#FFFFFF]">
+          <div className="flex flex-wrap items-center gap-2">
+            {!isSnapshotMode ? (
+              <select
+                value={docType}
+                onChange={(e) => {
+                  const next = normalizeDocumentType(e.target.value);
+                  setDocType(next);
+                  loadDocuments(next, target.refs);
+                }}
+                className="h-8 px-2.5 text-xs border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] text-[#0F172A] font-medium"
+              >
+                {entityFilteredTemplates.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {lang === 'ar' ? d.ar : d.en}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="h-8 inline-flex items-center px-2.5 text-xs border border-[#E2E8F0] rounded-lg bg-[#F8FAFC] text-[#0F172A] font-semibold">
+                {lang === 'ar' ? currentTemplate.ar : currentTemplate.en}
+              </span>
+            )}
 
             <span className="text-xs text-[#475569] font-mono bg-[#F1F5F9] border border-[#E2E8F0] px-2 py-1 rounded">
-              {isBatch
+              {instanceMeta?.document_number
+                ? `${instanceMeta.document_number} · ${instanceMeta.status}`
+                : isBatch
                 ? lang === 'ar'
                   ? `الدفعة: ${documents.length} جاهز من ${target.refs.length}`
                   : `Batch: ${documents.length} ready / ${target.refs.length} selected`
                 : target.titleHint || target.refs[0]}
             </span>
+
+            {!isBatch && !instanceMeta && canGenerateSnapshot && documents.length === 1 && (
+              <button
+                type="button"
+                disabled={savingSnapshot}
+                onClick={handleSaveSnapshot}
+                className="inline-flex items-center gap-1 h-8 px-2.5 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#334155] hover:bg-[#F8FAFC] font-medium disabled:opacity-50"
+              >
+                {savingSnapshot ? <ButtonSpinner /> : <FileCheck2 className="w-3.5 h-3.5" />}
+                <span>{lang === 'ar' ? 'حفظ نسخة رسمية' : 'Lock Snapshot'}</span>
+              </button>
+            )}
 
             {combinedHistory.length > 0 && (
               <button
@@ -215,7 +361,7 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
                 }`}
               >
                 <History className="w-3.5 h-3.5" />
-                <span>{lang === 'ar' ? 'سجل الطباعة' : 'History'} ({combinedHistory.length})</span>
+                <span>{lang === 'ar' ? 'السجل' : 'History'} ({combinedHistory.length})</span>
               </button>
             )}
           </div>
@@ -223,7 +369,17 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={documents.length === 0 || loading || printing}
+              disabled={!isolatedHtml || loading}
+              onClick={handleExportHtml}
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#334155] hover:bg-[#F8FAFC] font-medium disabled:opacity-40"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{lang === 'ar' ? 'تصدير' : 'Export'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={documents.length === 0 || loading || printing || isCancelledInstance || isReprintBlocked}
               onClick={handlePrintNow}
               className="inline-flex items-center gap-1.5 h-8 px-4 text-xs rounded-lg bg-[#0F172A] text-white font-semibold hover:bg-[#334155] disabled:opacity-40"
             >
@@ -238,6 +394,7 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
                   : 'Print'}
               </span>
             </button>
+
             <button
               type="button"
               onClick={onClose}
@@ -249,9 +406,23 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
           </div>
         </div>
 
-        {/* Status / Partial Failure Alerts (Never printed) */}
-        {(error || skipped.length > 0 || printSuccessMsg) && (
-          <div className="no-print px-5 space-y-2 pt-2.5">
+        {/* Status / Stage Gate / Partial Batch Failure Alerts */}
+        {(error || skipped.length > 0 || printSuccessMsg || isCancelledInstance || isReprintBlocked) && (
+          <div className="px-5 space-y-2 pt-2.5">
+            {isCancelledInstance && (
+              <div className="p-2.5 rounded-lg border border-[#FECACA] bg-[#FEE2E2] text-xs text-[#991B1B] font-medium">
+                {lang === 'ar'
+                  ? 'تم إلغاء هذا المستند ولا يمكن طباعته.'
+                  : 'This document instance is Cancelled and cannot be printed.'}
+              </div>
+            )}
+            {isReprintBlocked && (
+              <div className="p-2.5 rounded-lg border border-[#FDE68A] bg-[#FEF3C7] text-xs text-[#92400E] font-medium">
+                {lang === 'ar'
+                  ? 'إعادة الطباعة تتطلب صلاحية print.reprint.'
+                  : 'Reprinting this document requires supervisor reprint authorization (print.reprint).'}
+              </div>
+            )}
             {error && (
               <div className="p-2.5 rounded-lg border border-[#FECACA] bg-[#FEE2E2] text-xs text-[#991B1B] font-medium">
                 {error}
@@ -263,385 +434,83 @@ export const ContextualPrintModal: React.FC<ContextualPrintModalProps> = ({
               </div>
             )}
             {skipped.length > 0 && (
-              <div className="p-2.5 rounded-lg border border-[#FDE68A] bg-[#FEF3C7] text-xs text-[#92400E]">
-                <div className="font-semibold mb-1">
-                  {lang === 'ar'
-                    ? `تم تخطي ${skipped.length} مستند بسبب الصلاحيات أو حالة سير العمل:`
-                    : `${skipped.length} document(s) skipped due to permissions or workflow status:`}
+              <div className="p-2.5 rounded-lg border border-[#FDE68A] bg-[#FEF3C7] text-xs text-[#92400E] flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="font-semibold mb-1">
+                    {lang === 'ar'
+                      ? `تم تخطي ${skipped.length} مستند بسبب الصلاحيات أو المرحلة التشغيلية:`
+                      : `${skipped.length} document(s) skipped due to permissions or operational stage:`}
+                  </div>
+                  <div className="space-y-0.5">
+                    {skipped.map((s) => (
+                      <div key={s.refId} className="font-mono text-[11px]">
+                        {s.refId}: {s.reason}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="space-y-0.5">
-                  {skipped.map((s) => (
-                    <div key={s.refId} className="font-mono text-[11px]">
-                      {s.refId}: {s.reason}
-                    </div>
-                  ))}
-                </div>
+                <button
+                  type="button"
+                  disabled={retrying}
+                  onClick={handleRetryFailed}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[#92400E] text-white text-[11px] font-semibold hover:bg-[#78350F] disabled:opacity-50"
+                >
+                  {retrying ? <ButtonSpinner light /> : <RotateCcw className="w-3 h-3" />}
+                  <span>{lang === 'ar' ? 'إعادة المحاولة' : 'Retry Failed'}</span>
+                </button>
               </div>
             )}
           </div>
         )}
 
-        {/* Document Preview & Print Canvas */}
-        <div className="flex-1 overflow-y-auto p-5 bg-[#F8FAFC] space-y-6">
-          {showHistory && (
-            <div className="no-print bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-[#E2E8F0] font-semibold text-xs text-[#0F172A]">
-                {lang === 'ar' ? 'سجل الطباعة وإعادة الطباعة' : 'Document Print & Reprint History'}
+        {/* Print History Panel */}
+        {showHistory && (
+          <div className="px-5 pt-3">
+            <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg overflow-hidden max-h-44 overflow-y-auto">
+              <div className="px-4 py-2 border-b border-[#E2E8F0] font-semibold text-xs text-[#0F172A] bg-[#F8FAFC]">
+                {lang === 'ar' ? 'سجل الطباعة وإعادة الطباعة' : 'Document Print & Reprint Audit History'}
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E2E8F0]">
-                    <tr>
-                      <th className="px-3 py-2 text-start">Printed At</th>
-                      <th className="px-3 py-2 text-start">Document</th>
-                      <th className="px-3 py-2 text-start">Ref #</th>
-                      <th className="px-3 py-2 text-start">Batch</th>
-                      <th className="px-3 py-2 text-start">Printed By</th>
+              <table className="w-full text-xs">
+                <thead className="bg-[#F1F5F9] text-[#64748B] border-b border-[#E2E8F0]">
+                  <tr>
+                    <th className="px-3 py-1.5 text-start">Printed At</th>
+                    <th className="px-3 py-1.5 text-start">Document</th>
+                    <th className="px-3 py-1.5 text-start">Ref #</th>
+                    <th className="px-3 py-1.5 text-start">Batch</th>
+                    <th className="px-3 py-1.5 text-start">Printed By</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {combinedHistory.map((h) => (
+                    <tr key={String(h.id)}>
+                      <td className="px-3 py-1.5 tabular-nums text-[#64748B]">{String(h.printed_at)}</td>
+                      <td className="px-3 py-1.5 font-medium">{String(h.document_type)}</td>
+                      <td className="px-3 py-1.5 font-mono">{String(h.reference_number)}</td>
+                      <td className="px-3 py-1.5 font-mono text-[#64748B]">{String(h.batch_id || '—')}</td>
+                      <td className="px-3 py-1.5">{String(h.printed_by_name)}</td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E2E8F0]">
-                    {combinedHistory.map((h) => (
-                      <tr key={String(h.id)}>
-                        <td className="px-3 py-2 tabular-nums text-[#64748B]">{String(h.printed_at)}</td>
-                        <td className="px-3 py-2 font-medium">{String(h.document_type)}</td>
-                        <td className="px-3 py-2 font-mono">{String(h.reference_number)}</td>
-                        <td className="px-3 py-2 font-mono text-[#64748B]">{String(h.batch_id || '—')}</td>
-                        <td className="px-3 py-2">{String(h.printed_by_name)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
+          </div>
+        )}
 
+        {/* Isolated Document Preview Frame (WYSIWYG — 100% identical to printed output) */}
+        <div className="flex-1 bg-[#F1F5F9] p-3 overflow-hidden flex flex-col min-h-[60vh]">
           {loading ? (
             <CenteredSpinner className="py-16" />
           ) : documents.length === 0 && !error ? (
             <div className="py-12 text-center text-xs text-[#64748B]">
               {lang === 'ar' ? 'لا توجد مستندات جاهزة للطباعة.' : 'No eligible documents ready to print.'}
             </div>
-          ) : (
-            documents.map((docData, idx) => {
-              const order = docData.order || null;
-              const lines = (docData.lines as Array<Record<string, any>>) || [];
-              const cartons = (docData.cartons as Array<Record<string, any>>) || [];
-              const shipping = docData.shipping || null;
-              const pod = docData.pod || null;
-              const invoice = docData.invoice || null;
-              const rma = docData.rma || null;
-              const transfer = docData.transfer || null;
-              const purchaseOrder = docData.purchaseOrder || null;
-              const picking = docData.picking || null;
-              const isLast = idx === documents.length - 1;
-              const showFinancialCols =
-                (docType === 'customer_invoice' || docType === 'proforma_invoice' || docType === 'sales_order') &&
-                canViewFinance &&
-                !currentTemplate.hideFinancials;
-
-              return (
-                <div
-                  key={`${String(docData.referenceNumber)}-${idx}`}
-                  className={`print-container mx-auto max-w-[210mm] bg-[#FFFFFF] border border-[#E2E8F0] p-6 text-black text-xs ${
-                    !isLast ? 'page-break' : ''
-                  }`}
-                >
-                  {/* Clean Professional Document Header (Zero version stamps or paper-size artifacts) */}
-                  <div className="border-b-2 border-slate-900 pb-3 mb-4 flex items-start justify-between gap-4">
-                    <div>
-                      <div className="font-bold text-base uppercase tracking-wide text-slate-900">
-                        APT Commercial Trading
-                      </div>
-                      <div className="text-xs font-semibold text-slate-700 mt-0.5">
-                        {lang === 'ar' ? currentTemplate.ar : currentTemplate.en}
-                      </div>
-                    </div>
-                    <div className="text-end font-mono text-[11px] text-slate-800 space-y-0.5">
-                      <div className="font-bold text-xs">{String(docData.referenceNumber)}</div>
-                      <div>{String(invoice?.issue_date || order?.order_date || purchaseOrder?.order_date || new Date().toISOString().slice(0, 10)).slice(0, 10)}</div>
-                    </div>
-                  </div>
-
-                  {/* 1. Warehouse Transfer Document */}
-                  {docType === 'stock_transfer' && transfer ? (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 gap-2 border border-slate-300 p-3">
-                        <div>
-                          Source Warehouse:{' '}
-                          <strong>{String(transfer.from_warehouse_name || transfer.from_warehouse_id)}</strong>
-                        </div>
-                        <div>
-                          Destination Warehouse:{' '}
-                          <strong>{String(transfer.to_warehouse_name || transfer.to_warehouse_id)}</strong>
-                        </div>
-                        <div>Status: <strong>{String(transfer.status)}</strong></div>
-                        <div>Requested By: {String(transfer.requested_by)}</div>
-                      </div>
-                      <table className="w-full border-collapse border border-slate-300">
-                        <thead>
-                          <tr className="bg-slate-100">
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">SKU</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">Item Description</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-end">Transfer Qty</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {lines.map((l) => (
-                            <tr key={String(l.id)}>
-                              <td className="border border-slate-300 px-2.5 py-1.5 font-mono">{String(l.item_code)}</td>
-                              <td className="border border-slate-300 px-2.5 py-1.5">{String(l.item_name)}</td>
-                              <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{String(l.quantity)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : /* 2. Container Receiving Report (Inbound PO / GRN) */ docType === 'container_receiving_report' && purchaseOrder ? (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 gap-2 border border-slate-300 p-3">
-                        <div>Supplier: <strong>{String(purchaseOrder.supplier_name)}</strong></div>
-                        <div>PO Reference: <strong className="font-mono">{String(purchaseOrder.po_number)}</strong></div>
-                        <div>Receiving Warehouse: <strong>{String(purchaseOrder.warehouse_name || purchaseOrder.warehouse_id)}</strong></div>
-                        <div>Status: <strong>{String(purchaseOrder.status)}</strong></div>
-                        <div>Order Date: <span className="tabular-nums">{String(purchaseOrder.order_date)}</span></div>
-                        <div>Received By: {String(purchaseOrder.received_by || 'Pending Receipt')}</div>
-                      </div>
-                      <table className="w-full border-collapse border border-slate-300">
-                        <thead>
-                          <tr className="bg-slate-100">
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">SKU</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">Item Description</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-end">Expected Qty</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-end">Received Qty</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-end">Variance</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {lines.map((l) => {
-                            const variance = Number(l.received_qty || 0) - Number(l.ordered_qty || 0);
-                            return (
-                              <tr key={String(l.id)}>
-                                <td className="border border-slate-300 px-2.5 py-1.5 font-mono">{String(l.item_code)}</td>
-                                <td className="border border-slate-300 px-2.5 py-1.5">{String(l.item_name)}</td>
-                                <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{String(l.ordered_qty)}</td>
-                                <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums font-semibold">{String(l.received_qty)}</td>
-                                <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{variance}</td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : /* 3. Return Receipt (RMA) */ docType === 'return_receipt' && rma ? (
-                    <div className="space-y-3">
-                      <div className="border border-slate-300 p-3 space-y-1">
-                        <div>Customer: <strong>{String(rma.customer_name)}</strong></div>
-                        <div>Sales Order: <span className="font-mono">{String(rma.sales_order_number)}</span> · Reason: {String(rma.reason_category)}</div>
-                        <div>Disposition: <strong>{String(rma.disposition || 'Quarantine')}</strong></div>
-                      </div>
-                      <table className="w-full border-collapse border border-slate-300">
-                        <thead>
-                          <tr className="bg-slate-100">
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">SKU</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">Item</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-end">Returned Qty</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {lines.map((l) => (
-                            <tr key={String(l.id)}>
-                              <td className="border border-slate-300 px-2.5 py-1.5 font-mono">{String(l.item_code)}</td>
-                              <td className="border border-slate-300 px-2.5 py-1.5">{String(l.item_name)}</td>
-                              <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{String(l.returned_qty)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : /* 4. Carton Shipping Labels */ docType === 'carton_labels' ? (
-                    <div className="space-y-2.5">
-                      {cartons.length === 0 ? (
-                        <div className="p-3 border border-dashed border-slate-400 text-center">
-                          No sealed cartons yet for {String(order?.order_number)}.
-                        </div>
-                      ) : (
-                        cartons.map((c, cIdx) => (
-                          <div key={String(c.id)} className="border-2 border-black p-3 space-y-1">
-                            <div className="flex justify-between font-mono font-bold text-xs">
-                              <span>{String(c.carton_number)}</span>
-                              <span>BOX {cIdx + 1} / {cartons.length}</span>
-                            </div>
-                            <div>SO: {String(order?.order_number)} · {String(order?.customer_name)}</div>
-                            <div>Destination: {String(order?.customer_city)} — {String(order?.customer_address)}</div>
-                            <div className="font-mono">
-                              Weight: {String(c.weight_kg)} kg | {String(c.length_cm)}x{String(c.width_cm)}x{String(c.height_cm)} cm
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  ) : /* 5. Proof of Delivery (POD) — Post-Delivery Confirmed Only */ docType === 'pod' && pod && order ? (
-                    <div className="space-y-4">
-                      <div className="grid grid-cols-2 gap-2.5 border border-slate-300 p-3">
-                        <div>Customer: <strong>{String(order.customer_name)}</strong></div>
-                        <div>Sales Order #: <strong className="font-mono">{String(order.order_number)}</strong></div>
-                        <div>Delivery Address: {String(order.customer_address || '')}, {String(order.customer_city || '')}</div>
-                        <div>BOL / Shipment #: <strong className="font-mono">{String(shipping?.bol_number || shipping?.shipment_number || '—')}</strong></div>
-                        <div>Recipient Name: <strong>{String(pod.received_by)}</strong></div>
-                        <div>Delivery Outcome: <strong>{String(pod.outcome)}</strong></div>
-                        <div>Delivery Date: <strong className="tabular-nums">{String(pod.delivery_date)}</strong></div>
-                        <div>Delivery Representative: {String(pod.delivery_rep || shipping?.driver_name || '—')}</div>
-                        <div>Delivered Qty: <strong className="tabular-nums">{String(pod.delivered_qty)}</strong></div>
-                        <div>Exceptions: Missing <strong className="tabular-nums">{String(pod.missing_qty || 0)}</strong> · Damaged <strong className="tabular-nums">{String(pod.damaged_qty || 0)}</strong></div>
-                        {pod.notes && <div className="col-span-2">Delivery Remarks: {String(pod.notes)}</div>}
-                      </div>
-
-                      <table className="w-full border-collapse border border-slate-300">
-                        <thead>
-                          <tr className="bg-slate-100">
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">SKU</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">Item Description</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-end">Shipped Qty</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-end">Delivered Qty</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {lines.map((l) => (
-                            <tr key={String(l.id)}>
-                              <td className="border border-slate-300 px-2.5 py-1.5 font-mono">{String(l.item_code)}</td>
-                              <td className="border border-slate-300 px-2.5 py-1.5">{String(l.search_name)}</td>
-                              <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{String(l.shipped_qty || l.ordered_qty)}</td>
-                              <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums font-semibold">{String(l.delivered_qty || l.shipped_qty || l.ordered_qty)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    /* 6. Customer Invoice, Pro Forma, Sales Order, Picking List, Packing List, Delivery Permission, BOL */
-                    <div className="space-y-4">
-                      {order && (
-                        <div className="grid grid-cols-2 gap-2 border border-slate-300 p-3">
-                          <div>Customer: <strong>{String(order.customer_name)}</strong></div>
-                          <div>Order #: <strong className="font-mono">{String(order.order_number)}</strong></div>
-                          <div>Address: {String(order.customer_address || '')}, {String(order.customer_city || '')}</div>
-                          <div>Warehouse: <strong>{String(order.warehouse_name || order.warehouse_id)}</strong> · {String(order.delivery_method)}</div>
-
-                          {docType === 'delivery_permission' && (
-                            <>
-                              <div>Customer Weekly Holiday: <strong>{String(order.customer_weekly_holiday || 'Friday')}</strong></div>
-                              <div>Release Authorization: <strong>Gate Outbound Approved</strong></div>
-                              {order.customer_delivery_restrictions && (
-                                <div className="col-span-2">Delivery Instructions: {String(order.customer_delivery_restrictions)}</div>
-                              )}
-                            </>
-                          )}
-
-                          {picking && (docType === 'picking_list' || docType === 'packing_list') && (
-                            <>
-                              <div>Pick List #: <strong className="font-mono">{String(picking.picking_number)}</strong></div>
-                              <div>Assigned Picker: {String(picking.assigned_picker_name || picking.picker_name || 'Unassigned')}</div>
-                            </>
-                          )}
-
-                          {shipping && (docType === 'bill_of_lading' || docType === 'delivery_permission' || docType === 'packing_list') && (
-                            <>
-                              <div>BOL #: <strong className="font-mono">{String(shipping.bol_number)}</strong></div>
-                              <div>Carrier / Driver: {String(shipping.shipping_company)} ({String(shipping.total_cartons)} ctns)</div>
-                            </>
-                          )}
-
-                          {invoice && (docType === 'customer_invoice' || docType === 'proforma_invoice') && (
-                            <>
-                              <div>Invoice #: <strong className="font-mono">{String(invoice.invoice_number)}</strong></div>
-                              <div>Tax Reg #: {String(order.customer_tax || 'N/A')}</div>
-                            </>
-                          )}
-
-                          {docType === 'proforma_invoice' && invoice?.new_location && (
-                            <div className="col-span-2">Destination Reference: <strong>{String(invoice.new_location)}</strong></div>
-                          )}
-                        </div>
-                      )}
-
-                      <table className="w-full border-collapse border border-slate-300">
-                        <thead>
-                          <tr className="bg-slate-100">
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">SKU</th>
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-start">Description</th>
-                            {!showFinancialCols && <th className="border border-slate-300 px-2.5 py-1.5 text-start">Bin / Barcode</th>}
-                            <th className="border border-slate-300 px-2.5 py-1.5 text-end">Qty</th>
-                            {docType === 'picking_list' && <th className="border border-slate-300 px-2.5 py-1.5 text-end">Picked</th>}
-                            {docType === 'packing_list' && <th className="border border-slate-300 px-2.5 py-1.5 text-end">Packed</th>}
-                            {showFinancialCols && (
-                              <>
-                                <th className="border border-slate-300 px-2.5 py-1.5 text-end">Unit Price</th>
-                                <th className="border border-slate-300 px-2.5 py-1.5 text-end">Line Total</th>
-                              </>
-                            )}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {lines.map((l) => (
-                            <tr key={String(l.id)}>
-                              <td className="border border-slate-300 px-2.5 py-1.5 font-mono">{String(l.item_code)}</td>
-                              <td className="border border-slate-300 px-2.5 py-1.5">{String(l.search_name)}</td>
-                              {!showFinancialCols && (
-                                <td className="border border-slate-300 px-2.5 py-1.5 font-mono">{String(l.requested_location || l.barcode)}</td>
-                              )}
-                              <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{String(l.ordered_qty)}</td>
-                              {docType === 'picking_list' && (
-                                <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{String(l.picked_qty || 0)}</td>
-                              )}
-                              {docType === 'packing_list' && (
-                                <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{String(l.packed_qty || 0)}</td>
-                              )}
-                              {showFinancialCols && (
-                                <>
-                                  <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{formatMoney(l.unit_price)}</td>
-                                  <td className="border border-slate-300 px-2.5 py-1.5 text-end tabular-nums">{formatMoney(l.line_total)}</td>
-                                </>
-                              )}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-
-                      {showFinancialCols && order && (
-                        <div className="flex justify-end">
-                          <div className="w-64 border border-slate-300 p-3 space-y-1.5 text-xs">
-                            <div className="flex justify-between">
-                              <span className="text-slate-600">Subtotal:</span>
-                              <span className="tabular-nums font-medium">{formatMoney(order.subtotal)}</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span className="text-slate-600">VAT (14%):</span>
-                              <span className="tabular-nums font-medium">{formatMoney(order.tax_amount)}</span>
-                            </div>
-                            <div className="flex justify-between font-bold text-slate-900 border-t border-slate-300 pt-1.5">
-                              <span>Total Due:</span>
-                              <span className="tabular-nums">{formatMoney(order.total_amount)}</span>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Signature Footer */}
-                  <div className="mt-6 pt-3 border-t border-slate-300 grid grid-cols-3 gap-4 text-[11px] text-slate-700">
-                    <div>Prepared By: {user.name}</div>
-                    <div>Warehouse / Operations: ________________</div>
-                    <div>
-                      {docType === 'pod' && pod?.received_by
-                        ? `Signed By: ${String(pod.received_by)}`
-                        : 'Authorized Receiver: ________________'}
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
+          ) : isolatedHtml ? (
+            <iframe
+              title="Isolated Document Print Preview"
+              srcDoc={isolatedHtml}
+              className="w-full flex-1 bg-white border border-[#CBD5E1] rounded-lg shadow-inner"
+            />
+          ) : null}
         </div>
       </div>
     </div>

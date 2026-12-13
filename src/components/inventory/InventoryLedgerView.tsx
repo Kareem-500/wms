@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronUp, Lock, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronUp, Lock, Plus, Printer, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { useTranslation } from '../../services/i18n';
 import { AuthUser, Language } from '../../types';
@@ -12,6 +12,7 @@ interface InventoryLedgerViewProps {
   user: AuthUser;
   lang: Language;
   activeWarehouseId: string;
+  onOpenPrint?: (refs: string | string[], docType: string, titleHint?: string) => void;
 }
 
 interface LedgerDrawerData {
@@ -19,9 +20,10 @@ interface LedgerDrawerData {
   ledger: Array<Record<string, unknown>>;
   journalEntries: Array<Record<string, unknown>>;
   batches: Array<Record<string, unknown>>;
+  locationHistory?: Array<Record<string, unknown>>;
 }
 
-export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, lang, activeWarehouseId }) => {
+export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, lang, activeWarehouseId, onOpenPrint }) => {
   const t = useTranslation(lang);
   const [tab, setTab] = useState<'balances' | 'ledger'>('balances');
   const [inventory, setInventory] = useState<Array<Record<string, unknown>>>([]);
@@ -187,6 +189,17 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
             <RefreshCw className={`w-3.5 h-3.5 text-[#475569] ${loading ? 'animate-spin' : ''}`} />
             <span>{t.refresh}</span>
           </button>
+
+          {onOpenPrint && user.permissions.includes('print.execute') && (
+            <button
+              type="button"
+              onClick={() => onOpenPrint(activeWarehouseId || 'ALL', 'stock_transaction_report', activeWarehouseId || 'All Warehouses')}
+              className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#475569]" />
+              <span>{lang === 'ar' ? 'تقرير الحركات' : 'Stock Report'}</span>
+            </button>
+          )}
 
           {user.permissions.includes('warehouse.write') && inventory[0] && (
             <button
@@ -481,7 +494,21 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                       </td>
                       <td className="px-4 py-3 font-mono text-[#64748B]">{String(tx.ref_doc_number)}</td>
                       <td className="px-4 py-3 text-[#64748B]">{String(tx.user_name)}</td>
-                      <td className="px-4 py-3 text-[#64748B]">{String(tx.reason)}</td>
+                      <td className="px-4 py-3 text-[#64748B]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>{String(tx.reason)}</span>
+                          {String(tx.tx_type) === 'ADJUSTMENT' && onOpenPrint && user.permissions.includes('print.execute') && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenPrint(String(tx.tx_number), 'inventory_adjustment', String(tx.ref_doc_number || tx.tx_number))}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#E2E8F0] bg-white hover:bg-[#F1F5F9] text-[#0F172A] text-[11px] font-medium shrink-0"
+                            >
+                              <Printer className="w-3 h-3" />
+                              <span>{t.print}</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
@@ -586,6 +613,64 @@ export const InventoryLedgerView: React.FC<InventoryLedgerViewProps> = ({ user, 
                                   {String(tx.dest_bin_code || tx.source_bin_code || tx.ref_doc_number)}
                                 </td>
                                 <td className="px-3 py-2 tabular-nums text-[#64748B]">{String(tx.timestamp)}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Complete Location Traceability History */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <h3 className="font-semibold text-[#0F172A]">
+                        {lang === 'ar' ? 'سجل تتبع المواقع الكامل (غير قابل للتعديل)' : 'Complete Location Traceability History (Immutable)'}
+                      </h3>
+                      {onOpenPrint && Boolean(drawerData.product?.code) && user.permissions.includes('print.execute') && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPrint(String(drawerData.product.code), 'stock_transaction_report', String(drawerData.product.code))}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E8F0] bg-white hover:bg-[#F1F5F9] text-[11px] font-medium text-[#0F172A]"
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>{lang === 'ar' ? 'طباعة السجل' : 'Print Item History'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="border border-[#E2E8F0] rounded-lg overflow-hidden">
+                      <table className="w-full text-[11px]">
+                        <thead className="bg-[#F1F5F9] text-[#475569] border-b border-[#E2E8F0]">
+                          <tr>
+                            <th className="px-2.5 py-2 text-start">Date / Time</th>
+                            <th className="px-2.5 py-2 text-start">Type</th>
+                            <th className="px-2.5 py-2 text-start">Source → Dest</th>
+                            <th className="px-2.5 py-2 text-end">Qty</th>
+                            <th className="px-2.5 py-2 text-start">Ref / Employee</th>
+                            <th className="px-2.5 py-2 text-start">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E2E8F0]">
+                          {!drawerData.locationHistory || drawerData.locationHistory.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="px-3 py-4 text-center text-[#64748B]">No location movements recorded for this item yet.</td>
+                            </tr>
+                          ) : (
+                            drawerData.locationHistory.map((m) => (
+                              <tr key={String(m.id)}>
+                                <td className="px-2.5 py-1.5 tabular-nums text-[#64748B]">
+                                  {String(m.movement_date)} {String(m.movement_time || '').slice(0, 5)}
+                                </td>
+                                <td className="px-2.5 py-1.5 font-mono font-semibold text-[#0F172A]">{String(m.movement_type)}</td>
+                                <td className="px-2.5 py-1.5 font-mono">
+                                  {String(m.source_warehouse_id || 'EXT')}/{String(m.source_location_code || '—')} → {String(m.dest_warehouse_id || 'EXT')}/{String(m.dest_location_code || '—')}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-end tabular-nums font-bold">{String(m.quantity)}</td>
+                                <td className="px-2.5 py-1.5 text-[#475569]">
+                                  <div className="font-mono">{String(m.reference_number || m.movement_number)}</div>
+                                  <div className="text-[10px] text-[#64748B]">{String(m.employee_name)}</div>
+                                </td>
+                                <td className="px-2.5 py-1.5"><StatusIndicator status={String(m.movement_status)} /></td>
                               </tr>
                             ))
                           )}

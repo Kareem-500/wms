@@ -875,12 +875,94 @@ export function initSchemaAndSeed(): void {
       created_at TEXT NOT NULL,
       approved_by TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS location_movements (
+      id TEXT PRIMARY KEY,
+      movement_number TEXT UNIQUE NOT NULL,
+      product_id TEXT NOT NULL REFERENCES products(id),
+      item_code TEXT NOT NULL,
+      item_description TEXT NOT NULL,
+      barcode TEXT,
+      quantity INTEGER NOT NULL,
+      source_warehouse_id TEXT,
+      source_warehouse_name TEXT,
+      source_location_id TEXT,
+      source_location_code TEXT,
+      dest_warehouse_id TEXT,
+      dest_warehouse_name TEXT,
+      dest_location_id TEXT,
+      dest_location_code TEXT,
+      movement_type TEXT NOT NULL,
+      reference_type TEXT NOT NULL,
+      reference_number TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      employee_name TEXT NOT NULL,
+      supervisor_id TEXT,
+      supervisor_name TEXT,
+      approval_status TEXT NOT NULL DEFAULT 'Approved',
+      movement_date TEXT NOT NULL,
+      movement_time TEXT NOT NULL,
+      movement_status TEXT NOT NULL DEFAULT 'Posted',
+      comments TEXT,
+      idempotency_key TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS document_instances (
+      id TEXT PRIMARY KEY,
+      document_number TEXT UNIQUE NOT NULL,
+      document_type TEXT NOT NULL,
+      reference_type TEXT NOT NULL,
+      reference_id TEXT NOT NULL,
+      reference_number TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'Generated',
+      paper_size TEXT NOT NULL DEFAULT 'A4',
+      orientation TEXT NOT NULL DEFAULT 'portrait',
+      snapshot_json TEXT NOT NULL,
+      generated_by_id TEXT NOT NULL,
+      generated_by_name TEXT NOT NULL,
+      generated_at TEXT NOT NULL,
+      printed_by_id TEXT,
+      printed_by_name TEXT,
+      printed_at TEXT,
+      print_attempts INTEGER NOT NULL DEFAULT 0,
+      last_print_status TEXT,
+      cancelled_by_id TEXT,
+      cancelled_by_name TEXT,
+      cancelled_at TEXT,
+      cancel_reason TEXT,
+      batch_id TEXT
+    );
   `);
 
   // Safe idempotent column upgrades for pre-existing databases
   ensureColumn('warehouse_locations', 'location_type', "TEXT NOT NULL DEFAULT 'PICKING'");
   ensureColumn('warehouse_locations', 'velocity_class', "TEXT NOT NULL DEFAULT 'B'");
   ensureColumn('warehouse_locations', 'is_frozen', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('warehouse_locations', 'max_capacity', 'INTEGER NOT NULL DEFAULT 10000');
+  ensureColumn('warehouse_locations', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
+
+  ensureColumn('transfer_lines', 'source_location_id', 'TEXT');
+  ensureColumn('transfer_lines', 'source_location_code', 'TEXT');
+  ensureColumn('transfer_lines', 'dest_location_id', 'TEXT');
+  ensureColumn('transfer_lines', 'dest_location_code', 'TEXT');
+
+  ensureColumn('purchase_orders', 'container_number', 'TEXT');
+  ensureColumn('purchase_orders', 'seal_number', 'TEXT');
+  ensureColumn('purchase_orders', 'inspection_status', "TEXT NOT NULL DEFAULT 'Pending'");
+  ensureColumn('purchase_orders', 'inspected_by', 'TEXT');
+  ensureColumn('purchase_orders', 'inspected_at', 'TEXT');
+
+  ensureColumn('purchase_order_lines', 'dest_location_id', 'TEXT');
+  ensureColumn('purchase_order_lines', 'dest_location_code', 'TEXT');
+  ensureColumn('purchase_order_lines', 'inspection_status', "TEXT NOT NULL DEFAULT 'Passed'");
+  ensureColumn('purchase_order_lines', 'inspection_notes', 'TEXT');
+
+  ensureColumn('returns', 'quarantine_location_id', 'TEXT');
+  ensureColumn('returns', 'quarantine_location_code', 'TEXT');
+  ensureColumn('packing_orders', 'packing_location_code', 'TEXT');
+  ensureColumn('shipping_orders', 'staging_location_code', 'TEXT');
 
   ensureColumn('products', 'tracking_mode', "TEXT NOT NULL DEFAULT 'FEFO'");
   ensureColumn('products', 'inventory_account_code', "TEXT NOT NULL DEFAULT '1300'");
@@ -949,6 +1031,28 @@ export function initSchemaAndSeed(): void {
     BEFORE DELETE ON inventory_transactions
     BEGIN
       SELECT RAISE(ABORT, 'inventory_ledger is append-only; post a compensating transaction instead.');
+    END;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_loc_mov_idempotency ON location_movements(idempotency_key) WHERE idempotency_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_loc_mov_item ON location_movements(product_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_loc_mov_wh ON location_movements(source_warehouse_id, dest_warehouse_id);
+    CREATE INDEX IF NOT EXISTS idx_loc_mov_ref ON location_movements(reference_number);
+    CREATE INDEX IF NOT EXISTS idx_loc_mov_status ON location_movements(movement_status);
+    CREATE INDEX IF NOT EXISTS idx_doc_inst_ref ON document_instances(document_type, reference_id, version DESC);
+    CREATE INDEX IF NOT EXISTS idx_doc_inst_num ON document_instances(reference_number);
+    CREATE INDEX IF NOT EXISTS idx_doc_inst_status ON document_instances(status, generated_at DESC);
+
+    CREATE TRIGGER IF NOT EXISTS trg_immutable_loc_mov_delete
+    BEFORE DELETE ON location_movements
+    BEGIN
+      SELECT RAISE(ABORT, 'location_movements history cannot be deleted.');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_immutable_loc_mov_posted_update
+    BEFORE UPDATE ON location_movements
+    WHEN OLD.movement_status = 'Posted'
+    BEGIN
+      SELECT RAISE(ABORT, 'Posted location_movements rows are immutable; create a new movement instead.');
     END;
   `);
 
@@ -1337,10 +1441,21 @@ function seedInitialData(): void {
 function migrateAndEnsureOperationalData(): void {
   const now = new Date().toISOString();
 
-  // 1. Ensure picking.supervise permission exists & granted to ADMIN, GM, OPS-MGR, WH-MGR
-  db.prepare(`INSERT OR IGNORE INTO permissions (code, module, action, description) VALUES ('picking.supervise', 'Warehouse', 'Supervise', 'Reassign pickers and reverse picking confirmations')`).run();
-  for (const rId of ['ROLE-ADMIN', 'ROLE-GM', 'ROLE-OPS-MGR', 'ROLE-WH-MGR']) {
-    db.prepare(`INSERT OR IGNORE INTO role_permissions (role_id, permission_code) VALUES (?, 'picking.supervise')`).run(rId);
+  // 1. Ensure picking.supervise + granular location traceability & document lifecycle permissions exist
+  const extraPerms: Array<[string, string, string, string, string[]]> = [
+    ['picking.supervise', 'Warehouse', 'Supervise', 'Reassign pickers and reverse picking confirmations', ['ROLE-ADMIN', 'ROLE-GM', 'ROLE-OPS-MGR', 'ROLE-WH-MGR']],
+    ['locations.history.read', 'Warehouse', 'Read', 'View complete item location movement history', ['ROLE-ADMIN', 'ROLE-GM', 'ROLE-AUDITOR', 'ROLE-OPS-MGR', 'ROLE-OPS-EMP', 'ROLE-WH-MGR', 'ROLE-WH-PICK', 'ROLE-INV-CTRL', 'ROLE-PACK-SUP', 'ROLE-SHIP-SUP']],
+    ['locations.move', 'Warehouse', 'Move', 'Execute bin-to-bin and partial quantity location movements', ['ROLE-ADMIN', 'ROLE-GM', 'ROLE-WH-MGR', 'ROLE-INV-CTRL', 'ROLE-WH-PICK']],
+    ['transfers.approve', 'Warehouse', 'Approve', 'Approve warehouse transfers and pending location movements', ['ROLE-ADMIN', 'ROLE-GM', 'ROLE-OPS-MGR', 'ROLE-WH-MGR']],
+    ['documents.generate', 'Print', 'Generate', 'Generate official operational and financial documents', ['ROLE-ADMIN', 'ROLE-GM', 'ROLE-AUDITOR', 'ROLE-SALES-MGR', 'ROLE-SALES-REP', 'ROLE-OPS-MGR', 'ROLE-OPS-EMP', 'ROLE-WH-MGR', 'ROLE-WH-PICK', 'ROLE-INV-CTRL', 'ROLE-PACK-OP', 'ROLE-PACK-SUP', 'ROLE-SHIP-SUP', 'ROLE-DELIV-REP', 'ROLE-CS-EMP', 'ROLE-FIN-MGR', 'ROLE-FIN-ACC']],
+    ['print.reprint', 'Print', 'Reprint', 'Reprint previously printed documents from Document History', ['ROLE-ADMIN', 'ROLE-GM', 'ROLE-OPS-MGR', 'ROLE-WH-MGR', 'ROLE-FIN-MGR', 'ROLE-SALES-MGR', 'ROLE-PACK-SUP', 'ROLE-SHIP-SUP']],
+    ['documents.cancel', 'Print', 'Cancel', 'Cancel generated document instances', ['ROLE-ADMIN', 'ROLE-GM', 'ROLE-OPS-MGR', 'ROLE-WH-MGR', 'ROLE-FIN-MGR']],
+  ];
+  for (const [code, mod, act, desc, roleIds] of extraPerms) {
+    db.prepare('INSERT OR IGNORE INTO permissions (code, module, action, description) VALUES (?, ?, ?, ?)').run(code, mod, act, desc);
+    for (const rId of roleIds) {
+      db.prepare('INSERT OR IGNORE INTO role_permissions (role_id, permission_code) VALUES (?, ?)').run(rId, code);
+    }
   }
 
   // 2. Check if legacy WH-CAI exists and migrate to Anshas 1..4 without losing data
@@ -1523,10 +1638,70 @@ function migrateAndEnsureOperationalData(): void {
       is_frozen = CASE WHEN is_blocked = 1 THEN 1 ELSE is_frozen END
     `).run();
 
-    db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)`)
-      .run('LOC-RCV1', 'WH-ANS1', 'Receiving Dock', 'RCV', 'R00', 'S1', 'D01', 'ANS1-RCV-DOCK-01', 5000, 'RECEIVING', 'B');
-    db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)`)
-      .run('LOC-STG1', 'WH-ANS1', 'Outbound Staging', 'STG', 'S00', 'S1', 'D01', 'ANS1-STG-DOCK-01', 4000, 'STAGING', 'A');
+    db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen, max_capacity, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, 1)`)
+      .run('LOC-RCV1', 'WH-ANS1', 'Receiving Zone', 'RCV', 'R00', 'S1', 'D01', 'ANS1-RCV-DOCK-01', 5000, 'RECEIVING', 'B', 5000);
+    db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen, max_capacity, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, 1)`)
+      .run('LOC-PKZ1', 'WH-ANS1', 'Picking Zone', 'PKZ', 'P00', 'S1', 'Z01', 'ANS1-PICK-ZONE-01', 4000, 'PICKING_ZONE', 'A', 5000);
+    db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen, max_capacity, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, 1)`)
+      .run('LOC-PAC1', 'WH-ANS1', 'Packing Zone', 'PAC', 'K00', 'S1', 'Z01', 'ANS1-PACK-ZONE-01', 4000, 'PACKING', 'A', 5000);
+    db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen, max_capacity, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, 1)`)
+      .run('LOC-STG1', 'WH-ANS1', 'Shipping Staging', 'STG', 'S00', 'S1', 'D01', 'ANS1-STG-DOCK-01', 4000, 'STAGING', 'A', 5000);
+
+    // Operational zones for WH-ANS2, WH-ANS3, WH-ANS4
+    const extraZones: Array<[string, string, string, string, string, string, string, string, string]> = [
+      ['LOC-RCV2', 'WH-ANS2', 'Receiving Zone', 'RCV', 'R00', 'S1', 'D01', 'ANS2-RCV-DOCK-01', 'RECEIVING'],
+      ['LOC-PAC2', 'WH-ANS2', 'Packing Zone', 'PAC', 'K00', 'S1', 'Z01', 'ANS2-PACK-ZONE-01', 'PACKING'],
+      ['LOC-STG2', 'WH-ANS2', 'Shipping Staging', 'STG', 'S00', 'S1', 'D01', 'ANS2-STG-DOCK-01', 'STAGING'],
+      ['LOC-RCV3', 'WH-ANS3', 'Receiving Zone', 'RCV', 'R00', 'S1', 'D01', 'ANS3-RCV-DOCK-01', 'RECEIVING'],
+      ['LOC-PAC3', 'WH-ANS3', 'Packing Zone', 'PAC', 'K00', 'S1', 'Z01', 'ANS3-PACK-ZONE-01', 'PACKING'],
+      ['LOC-STG3', 'WH-ANS3', 'Shipping Staging', 'STG', 'S00', 'S1', 'D01', 'ANS3-STG-DOCK-01', 'STAGING'],
+      ['LOC-RCV4', 'WH-ANS4', 'Receiving Zone', 'RCV', 'R00', 'S1', 'D01', 'ANS4-RCV-DOCK-01', 'RECEIVING'],
+      ['LOC-PAC4', 'WH-ANS4', 'Packing Zone', 'PAC', 'K00', 'S1', 'Z01', 'ANS4-PACK-ZONE-01', 'PACKING'],
+      ['LOC-STG4', 'WH-ANS4', 'Shipping Staging', 'STG', 'S00', 'S1', 'D01', 'ANS4-STG-DOCK-01', 'STAGING'],
+    ];
+    for (const [id, whId, zone, aisle, rack, shelf, bin, code, locType] of extraZones) {
+      db.prepare(`INSERT OR IGNORE INTO warehouse_locations (id, warehouse_id, zone, aisle, rack, shelf, bin, code, max_weight_kg, is_blocked, location_type, velocity_class, is_frozen, max_capacity, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4000, 0, ?, 'A', 0, 5000, 1)`)
+        .run(id, whId, zone, aisle, rack, shelf, bin, code, locType);
+    }
+
+    // Backfill location codes on seeded PO-02, RMA-001, TRF-01, SHP-001, SHP-002
+    db.prepare(`UPDATE purchase_orders SET container_number = COALESCE(container_number, 'MSCU-4928170'), seal_number = COALESCE(seal_number, 'SL-88342'), inspection_status = CASE WHEN status IN ('Received', 'Fully Received') THEN 'Passed' ELSE inspection_status END, inspected_by = CASE WHEN status IN ('Received', 'Fully Received') THEN COALESCE(inspected_by, received_by) ELSE inspected_by END, inspected_at = CASE WHEN status IN ('Received', 'Fully Received') THEN COALESCE(inspected_at, received_at) ELSE inspected_at END`).run();
+    db.prepare(`UPDATE purchase_order_lines SET dest_location_id = COALESCE(dest_location_id, 'LOC-C02'), dest_location_code = COALESCE(dest_location_code, 'ANS1-Z1-A01-R01-S2-B02') WHERE purchase_order_id = 'PO-02'`).run();
+    db.prepare(`UPDATE returns SET quarantine_location_id = COALESCE(quarantine_location_id, 'LOC-C05'), quarantine_location_code = COALESCE(quarantine_location_code, 'ANS1-ZQ-Q01-R01-S1-B01') WHERE id = 'RMA-001'`).run();
+    db.prepare(`UPDATE transfer_lines SET source_location_id = COALESCE(source_location_id, 'LOC-C01'), source_location_code = COALESCE(source_location_code, 'ANS1-Z1-A01-R01-S1-B01'), dest_location_id = COALESCE(dest_location_id, 'LOC-A01'), dest_location_code = COALESCE(dest_location_code, 'ANS2-Z1-A01-R01-S1-B01') WHERE id = 'TRFL-01'`).run();
+    db.prepare(`UPDATE shipping_orders SET staging_location_code = COALESCE(staging_location_code, 'ANS1-STG-DOCK-01') WHERE sales_order_id = 'SO-105'`).run();
+    db.prepare(`UPDATE shipping_orders SET staging_location_code = COALESCE(staging_location_code, 'ANS2-STG-DOCK-01') WHERE sales_order_id = 'SO-106'`).run();
+
+    // Seed initial location_movements records if empty
+    const movCount = (db.prepare('SELECT COUNT(*) AS cnt FROM location_movements').get() as { cnt: number }).cnt;
+    if (movCount === 0) {
+      const insMov = db.prepare(`
+        INSERT INTO location_movements (
+          id, movement_number, product_id, item_code, item_description, barcode, quantity,
+          source_warehouse_id, source_warehouse_name, source_location_id, source_location_code,
+          dest_warehouse_id, dest_warehouse_name, dest_location_id, dest_location_code,
+          movement_type, reference_type, reference_number,
+          employee_id, employee_name, supervisor_id, supervisor_name, approval_status,
+          movement_date, movement_time, movement_status, comments, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved', ?, ?, 'Posted', ?, ?)
+      `);
+      insMov.run(
+        'MOV-SEED-01', 'MOV-2026-0001', 'ITEM-002', 'Item000002', 'Heavy-Duty Cordless Impact Wrench 18V 1000Nm', '6221000000025', 25,
+        'WH-ANS1', 'Anshas 1', 'LOC-RCV1', 'ANS1-RCV-DOCK-01',
+        'WH-ANS1', 'Anshas 1', 'LOC-C02', 'ANS1-Z1-A01-R01-S2-B02',
+        'PUTAWAY', 'GRN', 'GRN-2026-0002',
+        'USR-05', 'Tarek Mansour', 'USR-02', 'Eng. Khaled El-Sayed',
+        '2026-12-01', '09:00:00', 'Initial GRN putaway from Receiving Dock to Fast-Pick A', '2026-12-01 09:00:00'
+      );
+      insMov.run(
+        'MOV-SEED-02', 'MOV-2026-0002', 'ITEM-005', 'Item000005', 'High-Pressure Hydraulic Hose Assembly 2SC 10m', '6221000000056', 1,
+        null, 'Customer Return', null, 'CUSTOMER-RETURN',
+        'WH-ANS1', 'Anshas 1', 'LOC-C05', 'ANS1-ZQ-Q01-R01-S1-B01',
+        'RETURN_QUARANTINE', 'RMA', 'RMA-2026-0001',
+        'USR-08', 'Mona Zaki', 'USR-05', 'Tarek Mansour',
+        '2026-12-01', '09:10:00', 'Quarantined damaged hose return pending QA inspection', '2026-12-01 09:10:00'
+      );
+    }
 
     // Seed FEFO batches (2 batches per product)
     const batchCount = (db.prepare('SELECT COUNT(*) AS cnt FROM item_batches').get() as { cnt: number }).cnt;

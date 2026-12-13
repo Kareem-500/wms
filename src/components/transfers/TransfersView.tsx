@@ -8,7 +8,7 @@ import { StatusIndicator } from '../ui/StatusIndicator';
 interface TransfersViewProps {
   user: AuthUser;
   lang: Language;
-  onPrintTransfer: (transferNumber: string) => void;
+  onPrintTransfer: (transferNumber: string, docType?: 'stock_transfer' | 'transfer_receipt') => void;
 }
 
 export const TransfersView: React.FC<TransfersViewProps> = ({ user, lang, onPrintTransfer }) => {
@@ -127,22 +127,43 @@ export const TransfersView: React.FC<TransfersViewProps> = ({ user, lang, onPrin
                     </span>
                   </td>
                   <td className="px-4 py-2.5 text-[#64748B]">
-                    {lines.map((l) => `${l.item_code} (${l.quantity})`).join(', ')}
+                    {lines
+                      .map(
+                        (l) =>
+                          `${l.item_code} (${l.quantity})${
+                            l.source_location_code || l.dest_location_code
+                              ? ` [${l.source_location_code || '?'} → ${l.dest_location_code || '?'}]`
+                              : ''
+                          }`
+                      )
+                      .join(', ')}
                   </td>
                   <td className="px-4 py-2.5">
                     <StatusIndicator status={String(trf.status)} />
                   </td>
                   <td className="px-4 py-2.5">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {user.permissions.includes('print.execute') && (
-                        <button
-                          type="button"
-                          onClick={() => onPrintTransfer(String(trf.transfer_number))}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-[#E5E7EB] rounded hover:bg-[#FFFFFF]"
-                        >
-                          <Printer className="w-3 h-3" />
-                          <span>{t.print}</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onPrintTransfer(String(trf.transfer_number), 'stock_transfer')}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-[#E5E7EB] rounded hover:bg-[#FFFFFF]"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>{lang === 'ar' ? 'أمر التحويل' : 'Transfer Doc'}</span>
+                          </button>
+                          {trf.status === 'Received' && (
+                            <button
+                              type="button"
+                              onClick={() => onPrintTransfer(String(trf.transfer_number), 'transfer_receipt')}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs border border-[#BBF7D0] bg-[#DCFCE7] text-[#166534] rounded font-medium hover:bg-[#BBF7D0]"
+                            >
+                              <Printer className="w-3 h-3" />
+                              <span>{lang === 'ar' ? 'إيصال الاستلام' : 'Transfer Receipt'}</span>
+                            </button>
+                          )}
+                        </>
                       )}
                       {user.permissions.includes('transfers.execute') && (
                         <>

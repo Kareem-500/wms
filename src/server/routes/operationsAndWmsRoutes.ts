@@ -10,6 +10,13 @@ import { db, nextSequenceCode, withTransaction } from '../db';
 import { AuthedRequest, logAudit, requireAuth, requirePermission } from '../auth';
 import { canAccessWarehouse, getViewableWarehouseIds, hasPermission, redactFinancialsForUser } from '../rbac';
 import { validateAndTransitionOrder } from '../stateMachine';
+import {
+  approvePendingLocationMovement,
+  executeLocationMove,
+  getWarehouseZoneLocation,
+  recordLocationMovement,
+  rejectOrCancelPendingMovement,
+} from '../locationTraceability';
 
 export const operationsAndWmsRouter = Router();
 
@@ -421,7 +428,16 @@ operationsAndWmsRouter.get('/inventory/:productId/ledger', requireAuth, requireP
     )
     .all(product.id);
 
-  res.json(redactFinancialsForUser({ product, ledger, journalEntries, batches }, req.user!));
+  const locationHistory = db
+    .prepare(
+      `SELECT * FROM location_movements
+       WHERE product_id = ?
+       ORDER BY created_at DESC, id DESC
+       LIMIT 150`
+    )
+    .all(product.id);
+
+  res.json(redactFinancialsForUser({ product, ledger, journalEntries, batches, locationHistory }, req.user!));
 });
 
 operationsAndWmsRouter.get('/inventory/transactions', requireAuth, requirePermission('warehouse.read'), (req: AuthedRequest, res) => {
@@ -532,8 +548,29 @@ operationsAndWmsRouter.post('/inventory/adjust', requireAuth, requirePermission(
       }
     }
 
+    const locRow = db.prepare('SELECT id, code FROM warehouse_locations WHERE id = ?').get(locationId) as { id: string; code: string } | undefined;
+    recordLocationMovement({
+      productId: prod.id,
+      quantity: Math.abs(delta),
+      sourceWarehouseId: delta < 0 ? String(warehouseId) : null,
+      sourceLocationId: delta < 0 ? String(locationId) : null,
+      sourceLocationCode: delta < 0 ? locRow?.code || String(locationId) : 'ADJUSTMENT-IN',
+      destWarehouseId: delta > 0 ? String(warehouseId) : null,
+      destLocationId: delta > 0 ? String(locationId) : null,
+      destLocationCode: delta > 0 ? locRow?.code || String(locationId) : 'ADJUSTMENT-OUT',
+      movementType: 'ADJUSTMENT',
+      referenceType: 'ADJUSTMENT',
+      referenceNumber: adjRef,
+      employee: { id: req.user!.id, name: req.user!.name },
+      supervisor: { id: req.user!.id, name: req.user!.name },
+      approvalStatus: 'Approved',
+      movementStatus: 'Posted',
+      comments: `Stock adjustment (${delta > 0 ? '+' : ''}${delta}): ${String(reason).trim()}`,
+      timestampIso: now,
+    });
+
     logAudit(req.user!, 'Inventory', 'STOCK_ADJUSTMENT', 'Inventory', prod.id, txNum, `Adjusted ${delta} units: ${reason}`, req.ip);
-    return { ok: true as const, txNumber: txNum };
+    return { ok: true as const, txNumber: txNum, adjustmentRef: adjRef };
   });
 
   if (!out.ok) {
@@ -919,6 +956,188 @@ operationsAndWmsRouter.patch('/locations/:id/block', requireAuth, requirePermiss
   res.json({ ok: true, isBlocked: locked, isFrozen: locked });
 });
 
+operationsAndWmsRouter.patch('/locations/:id/capacity', requireAuth, requirePermission('warehouse.write'), (req: AuthedRequest, res) => {
+  const loc = db.prepare('SELECT id, warehouse_id, code FROM warehouse_locations WHERE id = ?').get(req.params.id) as
+    | { id: string; warehouse_id: string; code: string }
+    | undefined;
+  if (!loc) {
+    res.status(404).json({ error: 'Location not found.' });
+    return;
+  }
+  if (!canAccessWarehouse(req.user!, loc.warehouse_id, 'stock')) {
+    res.status(403).json({ error: `Permission denied inside ${loc.warehouse_id}.` });
+    return;
+  }
+  const { maxCapacity, isActive } = req.body || {};
+  if (maxCapacity !== undefined) {
+    db.prepare('UPDATE warehouse_locations SET max_capacity = ? WHERE id = ?').run(Math.max(1, Number(maxCapacity)), loc.id);
+  }
+  if (isActive !== undefined) {
+    db.prepare('UPDATE warehouse_locations SET is_active = ? WHERE id = ?').run(isActive ? 1 : 0, loc.id);
+  }
+  res.json({ ok: true, id: loc.id });
+});
+
+// --- LOCATION TRACEABILITY BALANCES & MOVEMENT HISTORY ---
+operationsAndWmsRouter.get('/locations/balances', requireAuth, requirePermission('warehouse.read'), (req: AuthedRequest, res) => {
+  const warehouseId = String(req.query.warehouseId || '');
+  const productId = String(req.query.productId || '');
+  const locationCode = String(req.query.locationCode || '').trim();
+  const viewableIds = getViewableWarehouseIds(req.user!);
+
+  if (warehouseId && warehouseId !== 'ALL' && !canAccessWarehouse(req.user!, warehouseId, 'view')) {
+    res.status(403).json({ error: `Access denied to view location balances for ${warehouseId}.` });
+    return;
+  }
+
+  const clauses = ['p.deleted_at IS NULL'];
+  const args: SQLInputValue[] = [];
+  if (warehouseId && warehouseId !== 'ALL') {
+    clauses.push('i.warehouse_id = ?');
+    args.push(warehouseId);
+  } else if (viewableIds.length > 0 && req.user!.roleId !== 'ROLE-ADMIN' && req.user!.roleId !== 'ROLE-GM') {
+    clauses.push(`i.warehouse_id IN (${viewableIds.map(() => '?').join(',')})`);
+    args.push(...viewableIds);
+  }
+  if (productId) {
+    clauses.push('(i.product_id = ? OR p.code = ?)');
+    args.push(productId, productId);
+  }
+  if (locationCode) {
+    clauses.push('wl.code LIKE ?');
+    args.push(`%${locationCode}%`);
+  }
+
+  const balances = db
+    .prepare(
+      `SELECT i.id, i.product_id, p.code AS item_code, p.search_name, p.name_ar, pb.barcode, p.unit_of_measure,
+              i.warehouse_id, w.name AS warehouse_name, w.name_ar AS warehouse_name_ar,
+              i.location_id, wl.code AS location_code, wl.zone, wl.location_type, wl.max_capacity,
+              wl.is_active, wl.is_blocked, wl.is_frozen,
+              i.physical_qty, i.physical_qty AS on_hand_qty, i.reserved_qty, i.blocked_qty, i.damaged_qty,
+              (i.physical_qty - i.reserved_qty - i.blocked_qty - i.damaged_qty) AS available_qty,
+              i.last_updated
+       FROM inventory i
+       JOIN products p ON p.id = i.product_id
+       LEFT JOIN product_barcodes pb ON pb.product_id = p.id AND pb.is_primary = 1
+       JOIN warehouses w ON w.id = i.warehouse_id
+       JOIN warehouse_locations wl ON wl.id = i.location_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY p.code, w.code, wl.code`
+    )
+    .all(...args);
+
+  res.json({ balances });
+});
+
+operationsAndWmsRouter.get('/locations/movements', requireAuth, requirePermission('locations.history.read'), (req: AuthedRequest, res) => {
+  const warehouseId = String(req.query.warehouseId || '');
+  const productId = String(req.query.productId || '');
+  const locationCode = String(req.query.locationCode || '').trim();
+  const movementType = String(req.query.movementType || '').trim();
+  const status = String(req.query.status || '').trim();
+  const search = String(req.query.search || '').trim();
+  const viewableIds = getViewableWarehouseIds(req.user!);
+
+  if (warehouseId && warehouseId !== 'ALL' && !canAccessWarehouse(req.user!, warehouseId, 'view')) {
+    res.status(403).json({ error: `Access denied to view location movements for ${warehouseId}.` });
+    return;
+  }
+
+  const clauses = ['1=1'];
+  const args: SQLInputValue[] = [];
+  if (warehouseId && warehouseId !== 'ALL') {
+    clauses.push('(source_warehouse_id = ? OR dest_warehouse_id = ?)');
+    args.push(warehouseId, warehouseId);
+  } else if (viewableIds.length > 0 && req.user!.roleId !== 'ROLE-ADMIN' && req.user!.roleId !== 'ROLE-GM') {
+    const placeholders = viewableIds.map(() => '?').join(',');
+    clauses.push(`(source_warehouse_id IN (${placeholders}) OR dest_warehouse_id IN (${placeholders}))`);
+    args.push(...viewableIds, ...viewableIds);
+  }
+  if (productId) {
+    clauses.push('(product_id = ? OR item_code = ?)');
+    args.push(productId, productId);
+  }
+  if (locationCode) {
+    clauses.push('(source_location_code LIKE ? OR dest_location_code LIKE ?)');
+    args.push(`%${locationCode}%`, `%${locationCode}%`);
+  }
+  if (movementType) {
+    clauses.push('movement_type = ?');
+    args.push(movementType);
+  }
+  if (status) {
+    clauses.push('movement_status = ?');
+    args.push(status);
+  }
+  if (search) {
+    clauses.push('(movement_number LIKE ? OR item_code LIKE ? OR item_description LIKE ? OR barcode LIKE ? OR reference_number LIKE ? OR source_location_code LIKE ? OR dest_location_code LIKE ?)');
+    const like = `%${search}%`;
+    args.push(like, like, like, like, like, like, like);
+  }
+
+  const movements = db
+    .prepare(`SELECT * FROM location_movements WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT 300`)
+    .all(...args);
+
+  res.json({ movements });
+});
+
+operationsAndWmsRouter.post('/locations/movements', requireAuth, requirePermission('locations.move'), (req: AuthedRequest, res) => {
+  const { productId, sourceLocationId, destLocationId, quantity, comments, referenceType, referenceNumber, requireApproval, idempotencyKey } =
+    req.body || {};
+  const result = executeLocationMove({
+    productId: String(productId || ''),
+    sourceLocationId: String(sourceLocationId || ''),
+    destLocationId: String(destLocationId || ''),
+    quantity: Number(quantity || 0),
+    comments: comments ? String(comments) : undefined,
+    referenceType: referenceType ? String(referenceType) : undefined,
+    referenceNumber: referenceNumber ? String(referenceNumber) : undefined,
+    requireApproval: Boolean(requireApproval),
+    idempotencyKey: idempotencyKey || (req.headers['x-idempotency-key'] as string | undefined) || null,
+    user: req.user!,
+    ip: req.ip,
+  });
+
+  if (!result.ok) {
+    res.status(result.code).json({ error: result.error });
+    return;
+  }
+  res.status(result.idempotentReplay ? 200 : 201).json({
+    ...result,
+    movementId: result.id,
+    movementStatus: result.status,
+  });
+});
+
+operationsAndWmsRouter.post('/locations/movements/:id/approve', requireAuth, requirePermission('transfers.approve'), (req: AuthedRequest, res) => {
+  const result = approvePendingLocationMovement(String(req.params.id), req.user!, req.body?.comments, req.ip);
+  if (!result.ok) {
+    res.status(result.code).json({ error: result.error });
+    return;
+  }
+  res.json(result);
+});
+
+operationsAndWmsRouter.post('/locations/movements/:id/reject', requireAuth, requirePermission('transfers.approve'), (req: AuthedRequest, res) => {
+  const result = rejectOrCancelPendingMovement(String(req.params.id), req.user!, 'Rejected', String(req.body?.reason || 'Rejected by supervisor'), req.ip);
+  if (!result.ok) {
+    res.status(result.code).json({ error: result.error });
+    return;
+  }
+  res.json(result);
+});
+
+operationsAndWmsRouter.post('/locations/movements/:id/cancel', requireAuth, requirePermission('locations.move'), (req: AuthedRequest, res) => {
+  const result = rejectOrCancelPendingMovement(String(req.params.id), req.user!, 'Cancelled', String(req.body?.reason || 'Cancelled before posting'), req.ip);
+  if (!result.ok) {
+    res.status(result.code).json({ error: result.error });
+    return;
+  }
+  res.json(result);
+});
+
 // --- TRANSFERS ---
 operationsAndWmsRouter.get('/transfers', requireAuth, requirePermission('warehouse.read'), (_req, res) => {
   const transfers = db.prepare('SELECT * FROM transfers ORDER BY id DESC').all() as Array<Record<string, any>>;
@@ -945,8 +1164,8 @@ operationsAndWmsRouter.post('/transfers', requireAuth, requirePermission('transf
     ).run(id, transferNumber, fromWarehouseId, toWarehouseId, req.user!.name, notes || '');
 
     const insLine = db.prepare(
-      `INSERT INTO transfer_lines (id, transfer_id, product_id, item_code, item_name, quantity, received_qty)
-       VALUES (?, ?, ?, ?, ?, ?, 0)`
+      `INSERT INTO transfer_lines (id, transfer_id, product_id, item_code, item_name, quantity, received_qty, source_location_id, source_location_code, dest_location_id, dest_location_code)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
     );
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
@@ -954,7 +1173,33 @@ operationsAndWmsRouter.post('/transfers', requireAuth, requirePermission('transf
         | { id: string; code: string; search_name: string }
         | undefined;
       if (!prod) throw new Error('Product not found');
-      insLine.run(`TRFL-${Date.now()}-${i}`, id, prod.id, prod.code, prod.search_name, parseInt(String(l.quantity), 10));
+      const srcLoc = l.sourceLocationId
+        ? (db.prepare('SELECT id, code FROM warehouse_locations WHERE id = ? OR code = ?').get(l.sourceLocationId, l.sourceLocationId) as { id: string; code: string } | undefined)
+        : (db
+            .prepare(
+              `SELECT wl.id, wl.code FROM inventory inv JOIN warehouse_locations wl ON wl.id = inv.location_id
+               WHERE inv.product_id = ? AND inv.warehouse_id = ? AND wl.is_blocked = 0 AND wl.is_frozen = 0
+               ORDER BY (inv.physical_qty - inv.reserved_qty - inv.blocked_qty - inv.damaged_qty) DESC LIMIT 1`
+            )
+            .get(prod.id, fromWarehouseId) as { id: string; code: string } | undefined);
+      const dstLoc = l.destLocationId
+        ? (db.prepare('SELECT id, code FROM warehouse_locations WHERE id = ? OR code = ?').get(l.destLocationId, l.destLocationId) as { id: string; code: string } | undefined)
+        : (db
+            .prepare('SELECT id, code FROM warehouse_locations WHERE warehouse_id = ? AND is_blocked = 0 AND is_frozen = 0 AND is_active = 1 ORDER BY code LIMIT 1')
+            .get(toWarehouseId) as { id: string; code: string } | undefined);
+
+      insLine.run(
+        `TRFL-${Date.now()}-${i}`,
+        id,
+        prod.id,
+        prod.code,
+        prod.search_name,
+        parseInt(String(l.quantity), 10),
+        srcLoc?.id || null,
+        srcLoc?.code || null,
+        dstLoc?.id || null,
+        dstLoc?.code || null
+      );
     }
     logAudit(req.user!, 'Transfers', 'CREATE_TRANSFER', 'Transfer', id, transferNumber, `${fromWarehouseId} -> ${toWarehouseId}`, req.ip);
   });
@@ -962,7 +1207,7 @@ operationsAndWmsRouter.post('/transfers', requireAuth, requirePermission('transf
   res.status(201).json({ id, transferNumber });
 });
 
-operationsAndWmsRouter.post('/transfers/:id/dispatch', requireAuth, requirePermission('transfers.execute'), (req: AuthedRequest, res) => {
+operationsAndWmsRouter.post('/transfers/:id/dispatch', requireAuth, requirePermission('transfers.approve'), (req: AuthedRequest, res) => {
   const out = withTransaction(() => {
     const trf = db.prepare('SELECT * FROM transfers WHERE id = ?').get(req.params.id) as Record<string, any> | undefined;
     if (!trf || trf.status !== 'Pending Approval') {
@@ -972,23 +1217,35 @@ operationsAndWmsRouter.post('/transfers/:id/dispatch', requireAuth, requirePermi
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
     for (const l of lines) {
-      const inv = db
-        .prepare(
-          `SELECT * FROM inventory WHERE product_id = ? AND warehouse_id = ?
-           ORDER BY (physical_qty - reserved_qty - blocked_qty - damaged_qty) DESC LIMIT 1`
-        )
-        .get(l.product_id, trf.from_warehouse_id) as Record<string, any> | undefined;
-      const avail = inv ? Number(inv.physical_qty) - Number(inv.reserved_qty) - Number(inv.blocked_qty) : 0;
+      const inv = l.source_location_id
+        ? (db
+            .prepare('SELECT * FROM inventory WHERE product_id = ? AND warehouse_id = ? AND location_id = ?')
+            .get(l.product_id, trf.from_warehouse_id, l.source_location_id) as Record<string, any> | undefined)
+        : (db
+            .prepare(
+              `SELECT inv.* FROM inventory inv JOIN warehouse_locations wl ON wl.id = inv.location_id
+               WHERE inv.product_id = ? AND inv.warehouse_id = ? AND wl.is_blocked = 0 AND wl.is_frozen = 0
+               ORDER BY (inv.physical_qty - inv.reserved_qty - inv.blocked_qty - inv.damaged_qty) DESC LIMIT 1`
+            )
+            .get(l.product_id, trf.from_warehouse_id) as Record<string, any> | undefined);
+      const avail = inv ? Number(inv.physical_qty) - Number(inv.reserved_qty) - Number(inv.blocked_qty) - Number(inv.damaged_qty) : 0;
       if (!inv || avail < Number(l.quantity)) {
         return { ok: false as const, code: 422, error: `Insufficient available stock for ${l.item_code} in ${trf.from_warehouse_id}` };
       }
+
+      const srcLoc = db.prepare('SELECT id, code FROM warehouse_locations WHERE id = ?').get(inv.location_id) as { id: string; code: string } | undefined;
+      db.prepare('UPDATE transfer_lines SET source_location_id = ?, source_location_code = ? WHERE id = ?').run(
+        inv.location_id,
+        srcLoc?.code || String(inv.location_id),
+        l.id
+      );
 
       db.prepare('UPDATE inventory SET physical_qty = physical_qty - ?, last_updated = ? WHERE id = ?').run(l.quantity, now, inv.id);
       const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
       const prod = db.prepare('SELECT standard_cost FROM products WHERE id = ?').get(l.product_id) as { standard_cost: number };
       db.prepare(
-        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOCK_TRANSFER', 'TRANSFER', ?, ?, ?, ?)`
+        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, source_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, direction)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOCK_TRANSFER', 'TRANSFER', ?, ?, ?, ?, 'OUT')`
       ).run(
         `TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         txNum,
@@ -1002,8 +1259,28 @@ operationsAndWmsRouter.post('/transfers/:id/dispatch', requireAuth, requirePermi
         String(trf.transfer_number),
         req.user!.id,
         req.user!.name,
-        `Dispatched transfer to ${trf.to_warehouse_id}`
+        `Dispatched transfer from ${srcLoc?.code || inv.location_id} to ${trf.to_warehouse_id}`
       );
+
+      recordLocationMovement({
+        productId: String(l.product_id),
+        quantity: Number(l.quantity),
+        sourceWarehouseId: String(trf.from_warehouse_id),
+        sourceLocationId: String(inv.location_id),
+        sourceLocationCode: srcLoc?.code || String(inv.location_id),
+        destWarehouseId: String(trf.to_warehouse_id),
+        destLocationId: l.dest_location_id ? String(l.dest_location_id) : null,
+        destLocationCode: l.dest_location_code ? String(l.dest_location_code) : 'IN-TRANSIT',
+        movementType: 'TRANSFER_OUT',
+        referenceType: 'TRANSFER',
+        referenceNumber: String(trf.transfer_number),
+        employee: { id: req.user!.id, name: req.user!.name },
+        supervisor: { id: req.user!.id, name: req.user!.name },
+        approvalStatus: 'Approved',
+        movementStatus: 'Posted',
+        comments: `Inter-warehouse transfer dispatch ${trf.from_warehouse_id} -> ${trf.to_warehouse_id}`,
+        timestampIso: now,
+      });
     }
 
     db.prepare("UPDATE transfers SET status = 'In-Transit', approved_by = ?, dispatched_at = ? WHERE id = ?").run(
@@ -1023,37 +1300,54 @@ operationsAndWmsRouter.post('/transfers/:id/dispatch', requireAuth, requirePermi
 });
 
 operationsAndWmsRouter.post('/transfers/:id/receive', requireAuth, requirePermission('transfers.execute'), (req: AuthedRequest, res) => {
+  const requestedDestLocId = req.body?.destLocationId ? String(req.body.destLocationId) : null;
   const out = withTransaction(() => {
     const trf = db.prepare('SELECT * FROM transfers WHERE id = ?').get(req.params.id) as Record<string, any> | undefined;
     if (!trf || trf.status !== 'In-Transit') {
       return { ok: false as const, code: 422, error: 'Transfer must be In-Transit to receive.' };
     }
     const lines = db.prepare('SELECT * FROM transfer_lines WHERE transfer_id = ?').all(trf.id) as Array<Record<string, any>>;
-    const destLoc = db
-      .prepare('SELECT id FROM warehouse_locations WHERE warehouse_id = ? AND is_blocked = 0 LIMIT 1')
-      .get(trf.to_warehouse_id) as { id: string } | undefined;
-    if (!destLoc) return { ok: false as const, code: 422, error: 'No active bin location found in destination warehouse.' };
+    const defaultDestLoc = requestedDestLocId
+      ? (db
+          .prepare('SELECT id, code, warehouse_id, is_blocked, is_frozen, is_active FROM warehouse_locations WHERE (id = ? OR code = ?) AND warehouse_id = ? LIMIT 1')
+          .get(requestedDestLocId, requestedDestLocId, trf.to_warehouse_id) as Record<string, any> | undefined)
+      : (db
+          .prepare('SELECT id, code, warehouse_id, is_blocked, is_frozen, is_active FROM warehouse_locations WHERE warehouse_id = ? AND is_blocked = 0 AND is_frozen = 0 AND is_active = 1 ORDER BY code LIMIT 1')
+          .get(trf.to_warehouse_id) as Record<string, any> | undefined);
+    if (!defaultDestLoc || Number(defaultDestLoc.is_blocked) === 1 || Number(defaultDestLoc.is_frozen) === 1 || Number(defaultDestLoc.is_active) === 0) {
+      return { ok: false as const, code: 422, error: 'No active non-frozen bin location found in destination warehouse.' };
+    }
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
     for (const l of lines) {
+      const lineDestLoc = l.dest_location_id && !requestedDestLocId
+        ? ((db
+            .prepare('SELECT id, code FROM warehouse_locations WHERE id = ? AND warehouse_id = ? AND is_blocked = 0 AND is_frozen = 0 AND is_active = 1')
+            .get(l.dest_location_id, trf.to_warehouse_id) as { id: string; code: string } | undefined) || { id: String(defaultDestLoc.id), code: String(defaultDestLoc.code) })
+        : { id: String(defaultDestLoc.id), code: String(defaultDestLoc.code) };
+
       const existing = db
         .prepare('SELECT id FROM inventory WHERE product_id = ? AND warehouse_id = ? AND location_id = ?')
-        .get(l.product_id, trf.to_warehouse_id, destLoc.id) as { id: string } | undefined;
+        .get(l.product_id, trf.to_warehouse_id, lineDestLoc.id) as { id: string } | undefined;
       if (existing) {
         db.prepare('UPDATE inventory SET physical_qty = physical_qty + ?, last_updated = ? WHERE id = ?').run(l.quantity, now, existing.id);
       } else {
         db.prepare(
           `INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated)
            VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)`
-        ).run(`BAL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, l.product_id, trf.to_warehouse_id, destLoc.id, l.quantity, now);
+        ).run(`BAL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, l.product_id, trf.to_warehouse_id, lineDestLoc.id, l.quantity, now);
       }
-      db.prepare('UPDATE transfer_lines SET received_qty = quantity WHERE id = ?').run(l.id);
+      db.prepare('UPDATE transfer_lines SET received_qty = quantity, dest_location_id = ?, dest_location_code = ? WHERE id = ?').run(
+        lineDestLoc.id,
+        lineDestLoc.code,
+        l.id
+      );
 
       const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
       const prod = db.prepare('SELECT standard_cost FROM products WHERE id = ?').get(l.product_id) as { standard_cost: number };
       db.prepare(
-        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOCK_TRANSFER', 'TRANSFER', ?, ?, ?, ?)`
+        `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, direction)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'STOCK_TRANSFER', 'TRANSFER', ?, ?, ?, ?, 'IN')`
       ).run(
         `TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         txNum,
@@ -1061,14 +1355,34 @@ operationsAndWmsRouter.post('/transfers/:id/receive', requireAuth, requirePermis
         l.product_id,
         l.item_code,
         trf.to_warehouse_id,
-        destLoc.id,
+        lineDestLoc.id,
         Number(l.quantity),
         prod.standard_cost,
         String(trf.transfer_number),
         req.user!.id,
         req.user!.name,
-        `Received transfer from ${trf.from_warehouse_id}`
+        `Received transfer into ${lineDestLoc.code} from ${trf.from_warehouse_id}`
       );
+
+      recordLocationMovement({
+        productId: String(l.product_id),
+        quantity: Number(l.quantity),
+        sourceWarehouseId: String(trf.from_warehouse_id),
+        sourceLocationId: l.source_location_id ? String(l.source_location_id) : null,
+        sourceLocationCode: l.source_location_code ? String(l.source_location_code) : 'IN-TRANSIT',
+        destWarehouseId: String(trf.to_warehouse_id),
+        destLocationId: lineDestLoc.id,
+        destLocationCode: lineDestLoc.code,
+        movementType: 'TRANSFER_IN',
+        referenceType: 'TRANSFER',
+        referenceNumber: String(trf.transfer_number),
+        employee: { id: req.user!.id, name: req.user!.name },
+        supervisor: { id: req.user!.id, name: String(trf.approved_by || req.user!.name) },
+        approvalStatus: 'Approved',
+        movementStatus: 'Posted',
+        comments: `Received inter-warehouse transfer into ${lineDestLoc.code}`,
+        timestampIso: now,
+      });
     }
 
     db.prepare("UPDATE transfers SET status = 'Received', received_at = ? WHERE id = ?").run(now, trf.id);
@@ -1624,6 +1938,31 @@ operationsAndWmsRouter.post('/picking/:id/confirm', requireAuth, requirePermissi
         solPicked >= Number(solRow.ordered_qty) ? 'Picked' : 'Partially Picked',
         p.line.sales_order_line_id
       );
+
+      // Automatic location traceability movement: Source Picking Bin -> Warehouse Picking Zone
+      const pickZone = getWarehouseZoneLocation(String(pk.warehouse_id), 'PICKING_ZONE');
+      const srcBin = db.prepare('SELECT id, code FROM warehouse_locations WHERE code = ? LIMIT 1').get(p.line.location_code) as
+        | { id: string; code: string }
+        | undefined;
+      recordLocationMovement({
+        productId: String(p.line.product_id),
+        quantity: p.pickNow,
+        sourceWarehouseId: String(pk.warehouse_id),
+        sourceLocationId: srcBin?.id || null,
+        sourceLocationCode: String(p.line.location_code),
+        destWarehouseId: String(pk.warehouse_id),
+        destLocationId: pickZone?.id || null,
+        destLocationCode: pickZone?.code || `${String(pk.warehouse_id).replace('WH-', '')}-PICK-ZONE-01`,
+        movementType: 'PICKING',
+        referenceType: 'PICK',
+        referenceNumber: String(pk.picking_number),
+        employee: { id: req.user!.id, name: req.user!.name },
+        supervisor: pk.supervisor_name ? { name: String(pk.supervisor_name) } : null,
+        approvalStatus: 'Approved',
+        movementStatus: 'Posted',
+        comments: p.reason || `Picked ${p.pickNow} units for ${pk.sales_order_number}`,
+        timestampIso: now,
+      });
     }
 
     const pkAllDone = totalRemainingAfter === 0;
@@ -2134,9 +2473,38 @@ operationsAndWmsRouter.post('/packing/:orderId/complete', requireAuth, requirePe
     }
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const packZone = getWarehouseZoneLocation(String(order.warehouse_id), 'PACKING');
+    const packZoneCode = packZone?.code || `${String(order.warehouse_id).replace('WH-', '')}-PACK-ZONE-01`;
+    const pickZone = getWarehouseZoneLocation(String(order.warehouse_id), 'PICKING_ZONE');
+    const pickZoneCode = pickZone?.code || `${String(order.warehouse_id).replace('WH-', '')}-PICK-ZONE-01`;
+
     db.prepare(
-      `UPDATE packing_orders SET status = 'Completed', supervisor_override = ?, override_reason = ?, notes = COALESCE(?, notes), completed_at = ?, version = version + 1 WHERE sales_order_id = ?`
-    ).run(mismatches.length > 0 ? 1 : 0, overrideReason || null, notes || null, now, order.id);
+      `UPDATE packing_orders SET status = 'Completed', supervisor_override = ?, override_reason = ?, packing_location_code = ?, notes = COALESCE(?, notes), completed_at = ?, version = version + 1 WHERE sales_order_id = ?`
+    ).run(mismatches.length > 0 ? 1 : 0, overrideReason || null, packZoneCode, notes || null, now, order.id);
+
+    for (const l of lines) {
+      const pQty = Number(l.packed_qty || 0);
+      if (pQty <= 0) continue;
+      recordLocationMovement({
+        productId: String(l.product_id),
+        quantity: pQty,
+        sourceWarehouseId: String(l.warehouse_id || order.warehouse_id),
+        sourceLocationId: pickZone?.id || null,
+        sourceLocationCode: pickZoneCode,
+        destWarehouseId: String(order.warehouse_id),
+        destLocationId: packZone?.id || null,
+        destLocationCode: packZoneCode,
+        movementType: 'PACKING',
+        referenceType: 'PACK',
+        referenceNumber: String(order.order_number),
+        employee: { id: req.user!.id, name: req.user!.name },
+        supervisor: { id: req.user!.id, name: req.user!.name },
+        approvalStatus: 'Approved',
+        movementStatus: 'Posted',
+        comments: `Packed & sealed ${pQty} units at ${packZoneCode} for ${order.order_number}`,
+        timestampIso: now,
+      });
+    }
 
     const tr1 = validateAndTransitionOrder({
       orderId: String(order.id),

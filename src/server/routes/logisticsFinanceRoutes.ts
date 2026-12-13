@@ -9,6 +9,14 @@ import { db, nextSequenceCode, withTransaction } from '../db';
 import { AuthedRequest, logAudit, requireAuth, requirePermission } from '../auth';
 import { canViewFinancialAmounts, canViewFinanceReports, hasPermission, redactFinancialsForUser } from '../rbac';
 import { validateAndTransitionOrder } from '../stateMachine';
+import { getWarehouseZoneLocation, recordLocationMovement } from '../locationTraceability';
+import {
+  buildContextualDocumentPayload,
+  cancelDocumentInstance,
+  DOCUMENT_SPEC_MAP,
+  generateDocumentInstance,
+  recordDocumentInstancePrint,
+} from '../documentEngine';
 
 export const logisticsFinanceRouter = Router();
 
@@ -78,9 +86,13 @@ logisticsFinanceRouter.post('/shipping/dispatch', requireAuth, requirePermission
     const carrier = String(shippingCompany || (dType === 'Shipping Company' ? 'Aramex Express Egypt' : 'APT Internal Fleet'));
     const trk = String(trackingNumber || `TRK-${Date.now().toString().slice(-6)}`);
 
+    const packZone = getWarehouseZoneLocation(String(order.warehouse_id), 'PACKING');
+    const stageZone = getWarehouseZoneLocation(String(order.warehouse_id), 'STAGING');
+    const stagingLocationCode = stageZone?.code || 'STAGE-DOCK';
+
     db.prepare(
-      `INSERT INTO shipping_orders (id, shipment_number, bol_number, sales_order_id, sales_order_number, delivery_type, shipping_company, driver_name, driver_phone, vehicle_plate, tracking_number, total_cartons, total_weight_kg, dispatch_date, status, supervisor_approved_by, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Dispatched', ?, ?)`
+      `INSERT INTO shipping_orders (id, shipment_number, bol_number, sales_order_id, sales_order_number, delivery_type, shipping_company, driver_name, driver_phone, vehicle_plate, tracking_number, total_cartons, total_weight_kg, dispatch_date, status, supervisor_approved_by, notes, staging_location_code)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Dispatched', ?, ?, ?)`
     ).run(
       shId,
       shpNum,
@@ -97,7 +109,8 @@ logisticsFinanceRouter.post('/shipping/dispatch', requireAuth, requirePermission
       Math.round(totalWeight * 100) / 100,
       now,
       supervisorApprovedBy || req.user!.name,
-      notes || ''
+      notes || '',
+      stagingLocationCode
     );
 
     db.prepare(
@@ -150,6 +163,26 @@ logisticsFinanceRouter.post('/shipping/dispatch', requireAuth, requirePermission
               req.user!.name,
               `Dispatched ${take} units under ${shpNum}`
             );
+
+            recordLocationMovement({
+              productId: String(line.product_id),
+              quantity: take,
+              sourceWarehouseId: String(r.warehouse_id),
+              sourceLocationId: packZone?.id || String(r.location_id),
+              sourceLocationCode: packZone?.code || null,
+              destWarehouseId: String(r.warehouse_id),
+              destLocationId: stageZone?.id || null,
+              destLocationCode: stagingLocationCode,
+              movementType: 'SHIPPING_STAGING',
+              referenceType: 'ShippingOrder',
+              referenceNumber: bolNum,
+              employee: { id: req.user!.id, name: req.user!.name },
+              supervisor: { id: req.user!.id, name: String(supervisorApprovedBy || req.user!.name) },
+              approvalStatus: 'Approved',
+              movementStatus: 'Posted',
+              comments: `Staged & dispatched ${take} units via ${carrier} (${shpNum})`,
+              timestampIso: now,
+            });
           }
         }
       }
@@ -422,16 +455,17 @@ logisticsFinanceRouter.post('/returns', requireAuth, requirePermission('returns.
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
     let creditAmount = 0;
-    const quarantineLoc = db.prepare("SELECT id, warehouse_id FROM warehouse_locations WHERE id = 'LOC-C05' OR zone LIKE '%Quarantine%' LIMIT 1").get() as
-      | { id: string; warehouse_id: string }
+    const quarantineLoc = db.prepare("SELECT id, code, warehouse_id FROM warehouse_locations WHERE id = 'LOC-C05' OR zone LIKE '%Quarantine%' LIMIT 1").get() as
+      | { id: string; code: string; warehouse_id: string }
       | undefined;
     const whId = quarantineLoc?.warehouse_id || String(order.warehouse_id);
     const locId = quarantineLoc?.id || 'LOC-C05';
+    const locCode = quarantineLoc?.code || 'C-05-Q';
 
     db.prepare(
-      `INSERT INTO returns (id, rma_number, sales_order_id, sales_order_number, customer_id, warehouse_id, reason_category, status, created_by, created_at, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'Received in Quarantine', ?, ?, ?)`
-    ).run(rmaId, rmaNum, salesOrderId, order.order_number, order.customer_id, whId, reasonCategory, req.user!.name, now, notes || '');
+      `INSERT INTO returns (id, rma_number, sales_order_id, sales_order_number, customer_id, warehouse_id, reason_category, status, created_by, created_at, notes, quarantine_location_id, quarantine_location_code)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'Received in Quarantine', ?, ?, ?, ?, ?)`
+    ).run(rmaId, rmaNum, salesOrderId, order.order_number, order.customer_id, whId, reasonCategory, req.user!.name, now, notes || '', locId, locCode);
 
     const insLine = db.prepare('INSERT INTO return_lines (id, return_id, product_id, item_code, item_name, returned_qty, unit_price) VALUES (?, ?, ?, ?, ?, ?, ?)');
 
@@ -464,11 +498,31 @@ logisticsFinanceRouter.post('/returns', requireAuth, requirePermission('returns.
         `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'RMA_QUARANTINE', 'RMA', ?, ?, ?, ?)`
       ).run(`TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}-${i}`, txNum, now, prod.id, prod.code, whId, locId, qty, prod.standard_cost, rmaNum, req.user!.id, req.user!.name, `Quarantined under ${rmaNum}`);
+
+      recordLocationMovement({
+        productId: prod.id,
+        quantity: qty,
+        sourceWarehouseId: null,
+        sourceLocationId: null,
+        sourceLocationCode: 'CUSTOMER-RETURN',
+        destWarehouseId: whId,
+        destLocationId: locId,
+        destLocationCode: locCode,
+        movementType: 'RETURN_QUARANTINE',
+        referenceType: 'Return',
+        referenceNumber: rmaNum,
+        employee: { id: req.user!.id, name: req.user!.name },
+        supervisor: { id: req.user!.id, name: req.user!.name },
+        approvalStatus: 'Approved',
+        movementStatus: 'Posted',
+        comments: `Return received in quarantine (${reasonCategory}) for ${order.order_number}`,
+        timestampIso: now,
+      });
     }
 
     db.prepare('UPDATE returns SET credit_amount = ? WHERE id = ?').run(creditAmount, rmaId);
-    logAudit(req.user!, 'Returns', 'CREATE_RMA', 'Return', rmaId, rmaNum, `RMA placed in Quarantine for ${order.order_number}`, req.ip);
-    return { ok: true as const, id: rmaId, rmaNumber: rmaNum };
+    logAudit(req.user!, 'Returns', 'CREATE_RMA', 'Return', rmaId, rmaNum, `RMA placed in Quarantine (${locCode}) for ${order.order_number}`, req.ip);
+    return { ok: true as const, id: rmaId, rmaNumber: rmaNum, quarantineLocationCode: locCode };
   });
 
   if (!out.ok) {
@@ -492,8 +546,8 @@ logisticsFinanceRouter.post('/returns/:id/inspect', requireAuth, requirePermissi
 
     const lines = db.prepare('SELECT * FROM return_lines WHERE return_id = ?').all(rma.id) as Array<Record<string, any>>;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
-    const activeLoc = db.prepare("SELECT id FROM warehouse_locations WHERE warehouse_id = ? AND is_blocked = 0 LIMIT 1").get(rma.warehouse_id) as
-      | { id: string }
+    const activeLoc = db.prepare("SELECT id, code FROM warehouse_locations WHERE warehouse_id = ? AND is_blocked = 0 AND is_frozen = 0 AND location_type IN ('STORAGE', 'PICKING') ORDER BY id LIMIT 1").get(rma.warehouse_id) as
+      | { id: string; code: string }
       | undefined;
 
     for (const l of lines) {
@@ -511,8 +565,26 @@ logisticsFinanceRouter.post('/returns/:id/inspect', requireAuth, requirePermissi
             db.prepare('UPDATE inventory SET physical_qty = physical_qty + ?, last_updated = ? WHERE id = ?').run(l.returned_qty, now, destInv.id);
           } else {
             db.prepare('INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)')
-              .run(`BAL-${Date.now()}`, l.product_id, rma.warehouse_id, activeLoc.id, l.returned_qty, now);
+              .run(`BAL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, l.product_id, rma.warehouse_id, activeLoc.id, l.returned_qty, now);
           }
+          recordLocationMovement({
+            productId: String(l.product_id),
+            quantity: Number(l.returned_qty),
+            sourceWarehouseId: String(rma.warehouse_id),
+            sourceLocationId: String(qInv.location_id),
+            destWarehouseId: String(rma.warehouse_id),
+            destLocationId: activeLoc.id,
+            destLocationCode: activeLoc.code,
+            movementType: 'RETURN_RESTOCK',
+            referenceType: 'Return',
+            referenceNumber: String(rma.rma_number),
+            employee: { id: req.user!.id, name: req.user!.name },
+            supervisor: { id: req.user!.id, name: req.user!.name },
+            approvalStatus: 'Approved',
+            movementStatus: 'Posted',
+            comments: `RMA inspection passed (${condition}) — restocked to ${activeLoc.code}`,
+            timestampIso: now,
+          });
         } else if (disposition === 'Scrap') {
           db.prepare('UPDATE inventory SET blocked_qty = MAX(0, blocked_qty - ?), damaged_qty = damaged_qty + ?, last_updated = ? WHERE id = ?')
             .run(l.returned_qty, l.returned_qty, now, qInv.id);
@@ -596,20 +668,45 @@ logisticsFinanceRouter.post('/purchasing', requireAuth, requirePermission('purch
 });
 
 logisticsFinanceRouter.post('/purchasing/:id/receive', requireAuth, requirePermission('purchasing.execute'), (req: AuthedRequest, res) => {
+  const { destLocationId, containerNumber, sealNumber, inspectionStatus, inspectionNotes } = req.body || {};
   const out = withTransaction(() => {
     const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(req.params.id) as Record<string, any> | undefined;
     if (!po) return { ok: false as const, code: 404, error: 'PO not found' };
-    if (po.status === 'Received') return { ok: false as const, code: 422, error: 'PO already received.' };
+    if (po.status === 'Received' || po.status === 'Fully Received') return { ok: false as const, code: 422, error: 'PO already received.' };
 
     const lines = db.prepare('SELECT * FROM purchase_order_lines WHERE purchase_order_id = ?').all(po.id) as Array<Record<string, any>>;
-    const destLoc = db
-      .prepare('SELECT id FROM warehouse_locations WHERE warehouse_id = ? AND is_blocked = 0 AND is_frozen = 0 ORDER BY CASE location_type WHEN \'RECEIVING\' THEN 0 ELSE 1 END LIMIT 1')
-      .get(po.warehouse_id) as { id: string } | undefined;
-    if (!destLoc) return { ok: false as const, code: 422, error: 'No active bin location found in destination warehouse.' };
+    const rcvZone = getWarehouseZoneLocation(String(po.warehouse_id), 'RECEIVING');
+
+    let destLoc: { id: string; code: string; warehouse_id: string; is_blocked: number; is_frozen: number; is_active: number } | undefined;
+    if (destLocationId) {
+      destLoc = db
+        .prepare('SELECT id, code, warehouse_id, is_blocked, is_frozen, is_active FROM warehouse_locations WHERE id = ?')
+        .get(String(destLocationId)) as typeof destLoc;
+      if (!destLoc || destLoc.warehouse_id !== po.warehouse_id) {
+        return { ok: false as const, code: 422, error: 'Selected destination location does not belong to this PO warehouse.' };
+      }
+      if (destLoc.is_blocked || destLoc.is_frozen || destLoc.is_active === 0) {
+        return { ok: false as const, code: 422, error: `Destination location ${destLoc.code} is blocked, frozen, or inactive.` };
+      }
+    } else {
+      destLoc = db
+        .prepare(
+          `SELECT id, code, warehouse_id, is_blocked, is_frozen, is_active
+           FROM warehouse_locations
+           WHERE warehouse_id = ? AND is_blocked = 0 AND is_frozen = 0 AND COALESCE(is_active, 1) = 1
+           ORDER BY CASE location_type WHEN 'STORAGE' THEN 0 WHEN 'PICKING' THEN 1 ELSE 2 END, id ASC
+           LIMIT 1`
+        )
+        .get(po.warehouse_id) as typeof destLoc;
+    }
+    if (!destLoc) return { ok: false as const, code: 422, error: 'No active storage bin location found in destination warehouse.' };
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
     const txGroupId = `TXG-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const grnRef = `GRN-${String(po.po_number).replace('PO-', '')}`;
+    const resolvedInspection = String(inspectionStatus || 'Passed');
+    const resolvedContainer = String(containerNumber || po.container_number || `MSCU-${String(po.po_number).slice(-4)}01`);
+    const resolvedSeal = String(sealNumber || po.seal_number || `SL-${String(po.po_number).slice(-4)}99`);
     let totalReceivedAmt = 0;
 
     for (const l of lines) {
@@ -626,16 +723,65 @@ logisticsFinanceRouter.post('/purchasing/:id/receive', requireAuth, requirePermi
         db.prepare('INSERT INTO inventory (id, product_id, warehouse_id, location_id, physical_qty, reserved_qty, blocked_qty, damaged_qty, last_updated, batch_id) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)')
           .run(`BAL-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, l.product_id, po.warehouse_id, destLoc.id, qtyToReceive, now, `BAT-${l.product_id}-A`);
       }
-      db.prepare('UPDATE purchase_order_lines SET received_qty = ordered_qty WHERE id = ?').run(l.id);
+      db.prepare('UPDATE purchase_order_lines SET received_qty = ordered_qty, dest_location_id = ?, dest_location_code = ?, inspection_status = ?, inspection_notes = ? WHERE id = ?')
+        .run(destLoc.id, destLoc.code, resolvedInspection, inspectionNotes || 'Quantity & packaging verified at dock', l.id);
 
       const txNum = nextSequenceCode('inventory_transactions', 'tx_number', 'TX-2026-', 4);
       db.prepare(
         `INSERT INTO inventory_transactions (id, tx_number, timestamp, product_id, product_code, warehouse_id, destination_location_id, quantity, unit_cost, tx_type, ref_doc_type, ref_doc_number, user_id, user_name, reason, tx_group_id, direction, batch_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'GOODS_RECEIPT', 'GRN', ?, ?, ?, ?, ?, 'IN', ?)`
-      ).run(`TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, txNum, now, l.product_id, l.item_code, po.warehouse_id, destLoc.id, qtyToReceive, l.unit_cost, grnRef, req.user!.id, req.user!.name, `GRN putaway for ${po.po_number}`, txGroupId, `BAT-${l.product_id}-A`);
+      ).run(`TX-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`, txNum, now, l.product_id, l.item_code, po.warehouse_id, destLoc.id, qtyToReceive, l.unit_cost, grnRef, req.user!.id, req.user!.name, `GRN putaway to ${destLoc.code} for ${po.po_number}`, txGroupId, `BAT-${l.product_id}-A`);
+
+      // Record complete location traceability chain: Dock Receiving -> Putaway into Assigned Storage Location
+      recordLocationMovement({
+        productId: String(l.product_id),
+        quantity: qtyToReceive,
+        sourceWarehouseId: null,
+        sourceLocationId: null,
+        sourceLocationCode: `CONTAINER:${resolvedContainer}`,
+        destWarehouseId: String(po.warehouse_id),
+        destLocationId: rcvZone?.id || destLoc.id,
+        destLocationCode: rcvZone?.code || destLoc.code,
+        movementType: 'RECEIVING',
+        referenceType: 'PurchaseOrder',
+        referenceNumber: grnRef,
+        employee: { id: req.user!.id, name: req.user!.name },
+        supervisor: { id: req.user!.id, name: req.user!.name },
+        approvalStatus: 'Approved',
+        movementStatus: 'Posted',
+        comments: `Inbound container ${resolvedContainer} (Seal ${resolvedSeal}) received for ${po.po_number}`,
+        timestampIso: now,
+      });
+
+      if (rcvZone && rcvZone.id !== destLoc.id) {
+        recordLocationMovement({
+          productId: String(l.product_id),
+          quantity: qtyToReceive,
+          sourceWarehouseId: String(po.warehouse_id),
+          sourceLocationId: rcvZone.id,
+          sourceLocationCode: rcvZone.code,
+          destWarehouseId: String(po.warehouse_id),
+          destLocationId: destLoc.id,
+          destLocationCode: destLoc.code,
+          movementType: 'PUTAWAY',
+          referenceType: 'PurchaseOrder',
+          referenceNumber: grnRef,
+          employee: { id: req.user!.id, name: req.user!.name },
+          supervisor: { id: req.user!.id, name: req.user!.name },
+          approvalStatus: 'Approved',
+          movementStatus: 'Posted',
+          comments: `Putaway from ${rcvZone.code} to assigned storage bin ${destLoc.code}`,
+          timestampIso: now,
+        });
+      }
     }
 
-    db.prepare("UPDATE purchase_orders SET status = 'Received', received_by = ?, received_at = ? WHERE id = ?").run(req.user!.name, now, po.id);
+    db.prepare(
+      `UPDATE purchase_orders
+       SET status = 'Received', received_by = ?, received_at = ?,
+           container_number = ?, seal_number = ?, inspection_status = ?, inspected_by = ?, inspected_at = ?
+       WHERE id = ?`
+    ).run(req.user!.name, now, resolvedContainer, resolvedSeal, resolvedInspection, req.user!.name, now, po.id);
 
     // Post Double-Entry GL (DR 1300 Inventory Asset / CR 2010 AP Clearing)
     const roundedAmt = Math.round(totalReceivedAmt * 100) / 100;
@@ -665,8 +811,8 @@ logisticsFinanceRouter.post('/purchasing/:id/receive', requireAuth, requirePermi
         .run(grnRef, newGrnAmt, variance, matchStatus, vi.id);
     }
 
-    logAudit(req.user!, 'Purchasing', 'RECEIVE_GRN', 'PurchaseOrder', String(po.id), String(po.po_number), `Goods received into ${po.warehouse_id} (${grnRef})`, req.ip);
-    return { ok: true as const, grnRef };
+    logAudit(req.user!, 'Purchasing', 'RECEIVE_GRN', 'PurchaseOrder', String(po.id), String(po.po_number), `Goods received into ${po.warehouse_id} / ${destLoc.code} (${grnRef})`, req.ip);
+    return { ok: true as const, grnRef, destLocationId: destLoc.id, destLocationCode: destLoc.code, containerNumber: resolvedContainer };
   });
 
   if (!out.ok) {
@@ -1045,176 +1191,8 @@ logisticsFinanceRouter.post('/print/log/batch', requireAuth, requirePermission('
   res.status(201).json({ batchId: resolvedBatchId, loggedCount: jobs.length, printedAt: now, jobs });
 });
 
-function buildContextualPrintPayload(docTypeRaw: string, refId: string, user: NonNullable<AuthedRequest['user']>) {
-  const docType = docTypeRaw === 'delivery_note' ? 'pod' : docTypeRaw;
-  const financialDocs = new Set(['proforma_invoice', 'customer_invoice']);
-  if (financialDocs.has(docType) && !canViewFinancialAmounts(user)) {
-    return { status: 403 as const, error: 'Financial document printing is restricted for this department.' };
-  }
-
-  if (docType === 'stock_transfer') {
-    const trf = db
-      .prepare(
-        `SELECT t.*, fw.name AS from_warehouse_name, fw.code AS from_warehouse_code,
-                tw.name AS to_warehouse_name, tw.code AS to_warehouse_code
-         FROM transfers t
-         LEFT JOIN warehouses fw ON fw.id = t.from_warehouse_id
-         LEFT JOIN warehouses tw ON tw.id = t.to_warehouse_id
-         WHERE t.id = ? OR t.transfer_number = ?`
-      )
-      .get(refId, refId) as Record<string, any> | undefined;
-    if (!trf) return { status: 404 as const, error: 'Transfer not found.' };
-    const lines = db.prepare('SELECT * FROM transfer_lines WHERE transfer_id = ?').all(trf.id);
-    const printHistory = db.prepare('SELECT * FROM print_jobs WHERE document_type = ? AND reference_number = ? ORDER BY printed_at DESC').all(docType, trf.transfer_number);
-    return { status: 200 as const, data: { docType, referenceNumber: trf.transfer_number, transfer: trf, lines, printHistory } };
-  }
-
-  if (docType === 'container_receiving_report') {
-    const po = db
-      .prepare(
-        `SELECT po.*, s.code AS supplier_code, s.name AS supplier_name, s.name_ar AS supplier_name_ar, s.city AS supplier_city,
-                w.code AS warehouse_code, w.name AS warehouse_name, w.name_ar AS warehouse_name_ar, w.address AS warehouse_address
-         FROM purchase_orders po
-         JOIN suppliers s ON s.id = po.supplier_id
-         JOIN warehouses w ON w.id = po.warehouse_id
-         WHERE po.id = ? OR po.po_number = ?`
-      )
-      .get(refId, refId) as Record<string, any> | undefined;
-    if (!po) return { status: 404 as const, error: 'Purchase Order / Receiving document not found.' };
-    const lines = db.prepare('SELECT * FROM purchase_order_lines WHERE purchase_order_id = ?').all(po.id);
-    const grnRef = `GRN-${String(po.po_number).replace('PO-', '')}`;
-    const printHistory = db
-      .prepare('SELECT * FROM print_jobs WHERE document_type = ? AND (reference_number = ? OR order_number = ?) ORDER BY printed_at DESC')
-      .all(docType, grnRef, po.po_number);
-    const payload = { docType, referenceNumber: grnRef, purchaseOrder: po, lines, printHistory };
-    return { status: 200 as const, data: redactFinancialsForUser(payload, user) };
-  }
-
-  if (docType === 'return_receipt') {
-    const rma = db
-      .prepare('SELECT r.*, c.name AS customer_name, c.name_ar AS customer_name_ar FROM returns r JOIN customers c ON c.id = r.customer_id WHERE r.id = ? OR r.rma_number = ?')
-      .get(refId, refId) as Record<string, any> | undefined;
-    if (!rma) return { status: 404 as const, error: 'Return RMA not found.' };
-    const lines = db.prepare('SELECT * FROM return_lines WHERE return_id = ?').all(rma.id);
-    const printHistory = db.prepare('SELECT * FROM print_jobs WHERE document_type = ? AND reference_number = ? ORDER BY printed_at DESC').all(docType, rma.rma_number);
-    return { status: 200 as const, data: redactFinancialsForUser({ docType, referenceNumber: rma.rma_number, rma, lines, printHistory }, user) };
-  }
-
-  // Allow resolving by invoice id/number as well as sales order id/number
-  let resolvedOrderId = refId;
-  const invLookup = db
-    .prepare('SELECT sales_order_id FROM invoices WHERE id = ? OR invoice_number = ? LIMIT 1')
-    .get(refId, refId) as { sales_order_id: string } | undefined;
-  if (invLookup?.sales_order_id) {
-    resolvedOrderId = invLookup.sales_order_id;
-  }
-
-  const order = db
-    .prepare(
-      `SELECT so.*, c.code AS customer_code, c.name AS customer_name, c.name_ar AS customer_name_ar,
-              c.address AS customer_address, c.city AS customer_city, c.phone AS customer_phone, c.tax_number AS customer_tax,
-              c.weekly_holiday AS customer_weekly_holiday, c.delivery_restrictions AS customer_delivery_restrictions,
-              w.name AS warehouse_name, w.name_ar AS warehouse_name_ar, w.address AS warehouse_address
-       FROM sales_orders so
-       JOIN customers c ON c.id = so.customer_id
-       JOIN warehouses w ON w.id = so.warehouse_id
-       WHERE (so.id = ? OR so.order_number = ?) AND so.deleted_at IS NULL`
-    )
-    .get(resolvedOrderId, resolvedOrderId) as Record<string, any> | undefined;
-
-  if (!order) return { status: 404 as const, error: 'Sales order not found.' };
-
-  const lines = db.prepare('SELECT * FROM sales_order_lines WHERE sales_order_id = ?').all(order.id);
-  const picking = db.prepare('SELECT * FROM picking_orders WHERE sales_order_id = ? ORDER BY created_at DESC LIMIT 1').get(order.id) as
-    | Record<string, any>
-    | undefined;
-  if (picking) {
-    picking.lines = db.prepare('SELECT * FROM picking_lines WHERE picking_order_id = ?').all(picking.id);
-  }
-  const cartons = db.prepare('SELECT * FROM cartons WHERE sales_order_id = ?').all(order.id) as Array<Record<string, any>>;
-  for (const c of cartons) {
-    c.items = db.prepare('SELECT * FROM carton_items WHERE carton_id = ?').all(c.id);
-  }
-  const shipping = db.prepare('SELECT * FROM shipping_orders WHERE sales_order_id = ?').get(order.id) || null;
-  const pod = db.prepare('SELECT * FROM delivery_confirmations WHERE sales_order_id = ? ORDER BY confirmed_at DESC LIMIT 1').get(order.id) as
-    | Record<string, any>
-    | undefined;
-  const invoice = db.prepare('SELECT * FROM invoices WHERE sales_order_id = ? ORDER BY issue_date DESC LIMIT 1').get(order.id) || null;
-
-  // STRICT WORKFLOW GATE: POD document generation & printing is ONLY allowed AFTER delivery confirmation
-  if (docType === 'pod') {
-    const validDeliveryStatus = ['Delivered', 'Partially Delivered', 'Closed'].includes(String(order.status));
-    if (!pod || !validDeliveryStatus) {
-      return {
-        status: 422 as const,
-        error: `Proof of Delivery (POD) cannot be generated or printed before delivery confirmation is completed (current status: ${order.status}).`,
-      };
-    }
-  }
-
-  const refNumber =
-    docType === 'picking_list'
-      ? (picking?.picking_number as string) || order.order_number
-      : docType === 'bill_of_lading'
-      ? ((shipping as Record<string, any> | null)?.bol_number as string) || order.order_number
-      : docType === 'delivery_permission'
-      ? `DPR-${String(order.order_number).replace('SO-', '')}`
-      : docType === 'pod'
-      ? (pod?.id as string) || `POD-${order.order_number}`
-      : docType === 'customer_invoice' || docType === 'proforma_invoice'
-      ? ((invoice as Record<string, any> | null)?.invoice_number as string) || order.order_number
-      : order.order_number;
-
-  const printHistory = db
-    .prepare('SELECT * FROM print_jobs WHERE order_number = ? OR reference_number = ? ORDER BY printed_at DESC')
-    .all(order.order_number, refNumber);
-
-  const isInternalWarehouseDoc = [
-    'picking_list',
-    'packing_list',
-    'carton_labels',
-    'bill_of_lading',
-    'delivery_permission',
-    'pod',
-  ].includes(docType);
-
-  const rawPayload = {
-    docType,
-    referenceNumber: refNumber,
-    order,
-    lines,
-    picking: picking || null,
-    cartons,
-    shipping,
-    pod: pod || null,
-    invoice,
-    printHistory,
-  };
-
-  if (isInternalWarehouseDoc) {
-    const strip = (v: unknown): unknown => {
-      if (Array.isArray(v)) return v.map(strip);
-      if (v && typeof v === 'object') {
-        const out: Record<string, any> = {};
-        for (const [k, val] of Object.entries(v as Record<string, any>)) {
-          if (['unit_price', 'line_total', 'subtotal', 'tax_amount', 'discount_amount', 'total_amount'].includes(k)) {
-            out[k] = null;
-          } else {
-            out[k] = strip(val);
-          }
-        }
-        return out;
-      }
-      return v;
-    };
-    return { status: 200 as const, data: strip(rawPayload) };
-  }
-
-  return { status: 200 as const, data: redactFinancialsForUser(rawPayload, user) };
-}
-
 logisticsFinanceRouter.get('/print/document/:docType/:refId', requireAuth, requirePermission('print.execute'), (req: AuthedRequest, res) => {
-  const result = buildContextualPrintPayload(String(req.params.docType), String(req.params.refId), req.user!);
+  const result = buildContextualDocumentPayload(String(req.params.docType), String(req.params.refId), req.user!);
   if (result.status !== 200) {
     res.status(result.status).json({ error: result.error });
     return;
@@ -1223,14 +1201,14 @@ logisticsFinanceRouter.get('/print/document/:docType/:refId', requireAuth, requi
 });
 
 logisticsFinanceRouter.post('/print/documents/batch', requireAuth, requirePermission('print.execute'), (req: AuthedRequest, res) => {
-  const { docType, refIds } = req.body || {};
+  const { docType, refIds, createSnapshots } = req.body || {};
   if (!docType || !Array.isArray(refIds) || refIds.length === 0) {
     res.status(400).json({ error: 'docType and non-empty refIds array are required.' });
     return;
   }
 
-  const financialDocs = new Set(['proforma_invoice', 'customer_invoice']);
-  if (financialDocs.has(String(docType)) && !canViewFinancialAmounts(req.user!)) {
+  const spec = DOCUMENT_SPEC_MAP[docType === 'delivery_note' ? 'pod' : String(docType)];
+  if (spec?.financeOnly && !canViewFinancialAmounts(req.user!)) {
     res.status(403).json({ error: 'Financial document printing is restricted for this department.' });
     return;
   }
@@ -1238,14 +1216,23 @@ logisticsFinanceRouter.post('/print/documents/batch', requireAuth, requirePermis
   const uniqueRefs = Array.from(new Set(refIds.map((r) => String(r).trim()).filter(Boolean)));
   const batchId = `BATCH-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
   const documents: unknown[] = [];
-  const skipped: Array<{ refId: string; reason: string }> = [];
+  const skipped: Array<{ refId: string; status: number; reason: string }> = [];
 
   for (const r of uniqueRefs) {
-    const result = buildContextualPrintPayload(String(docType), r, req.user!);
-    if (result.status === 200) {
-      documents.push(result.data);
+    if (createSnapshots && hasPermission(req.user!, 'documents.generate')) {
+      const gen = generateDocumentInstance({ docType: String(docType), refId: r, user: req.user!, batchId, ip: req.ip });
+      if (gen.ok) {
+        documents.push(gen.snapshot);
+      } else {
+        skipped.push({ refId: r, status: gen.code, reason: gen.error });
+      }
     } else {
-      skipped.push({ refId: r, reason: result.error });
+      const result = buildContextualDocumentPayload(String(docType), r, req.user!);
+      if (result.status === 200) {
+        documents.push(result.data);
+      } else {
+        skipped.push({ refId: r, status: result.status, reason: result.error });
+      }
     }
   }
 
@@ -1258,6 +1245,185 @@ logisticsFinanceRouter.post('/print/documents/batch', requireAuth, requirePermis
     documents,
     skipped,
   });
+});
+
+logisticsFinanceRouter.post('/print/documents/batch/retry', requireAuth, requirePermission('print.execute'), (req: AuthedRequest, res) => {
+  const { docType, failedRefIds, originalBatchId } = req.body || {};
+  if (!docType || !Array.isArray(failedRefIds) || failedRefIds.length === 0) {
+    res.status(400).json({ error: 'docType and non-empty failedRefIds array are required.' });
+    return;
+  }
+
+  const uniqueRefs = Array.from(new Set(failedRefIds.map((r: unknown) => String(r).trim()).filter(Boolean)));
+  const retryBatchId = `RETRY-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const documents: unknown[] = [];
+  const skipped: Array<{ refId: string; status: number; reason: string }> = [];
+
+  for (const r of uniqueRefs) {
+    const result = buildContextualDocumentPayload(String(docType), r, req.user!);
+    if (result.status === 200) {
+      documents.push(result.data);
+    } else {
+      skipped.push({ refId: r, status: result.status, reason: result.error });
+    }
+  }
+
+  logAudit(
+    req.user!,
+    'Printing',
+    'RETRY_BATCH_PRINT',
+    'PrintBatch',
+    retryBatchId,
+    String(originalBatchId || retryBatchId),
+    `Retried ${uniqueRefs.length} failed item(s): ${documents.length} succeeded, ${skipped.length} still skipped`,
+    req.ip
+  );
+
+  res.json({
+    docType,
+    batchId: retryBatchId,
+    originalBatchId: originalBatchId || null,
+    requestedCount: uniqueRefs.length,
+    readyCount: documents.length,
+    skippedCount: skipped.length,
+    documents,
+    skipped,
+  });
+});
+
+// --- DOCUMENT LIFECYCLE & IMMUTABLE SNAPSHOT REGISTRY ---
+logisticsFinanceRouter.get('/documents', requireAuth, (req: AuthedRequest, res) => {
+  if (!hasPermission(req.user!, 'print.execute') && !hasPermission(req.user!, 'documents.generate')) {
+    res.status(403).json({ error: 'Permission denied: print.execute or documents.generate required.' });
+    return;
+  }
+
+  const documentType = String(req.query.documentType || '').trim();
+  const status = String(req.query.status || '').trim();
+  const referenceNumber = String(req.query.referenceNumber || '').trim();
+  const search = String(req.query.search || '').trim();
+
+  let sql = `SELECT id, document_number, document_type, reference_type, reference_id, reference_number,
+                    version, status, paper_size, orientation,
+                    generated_by_id, generated_by_name, generated_at,
+                    printed_by_id, printed_by_name, printed_at,
+                    print_attempts, last_print_status,
+                    cancelled_by_name, cancelled_at, cancel_reason, batch_id
+             FROM document_instances WHERE 1=1`;
+  const params: string[] = [];
+  if (documentType) {
+    sql += ' AND document_type = ?';
+    params.push(documentType);
+  }
+  if (status) {
+    sql += ' AND status = ?';
+    params.push(status);
+  }
+  if (referenceNumber) {
+    sql += ' AND (reference_number = ? OR reference_id = ?)';
+    params.push(referenceNumber, referenceNumber);
+  }
+  if (search) {
+    sql += ' AND (document_number LIKE ? OR reference_number LIKE ? OR generated_by_name LIKE ?)';
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+  }
+  sql += ' ORDER BY generated_at DESC, id DESC LIMIT 200';
+
+  const rows = db.prepare(sql).all(...params) as Array<Record<string, any>>;
+  // Hide finance-only document records from users who cannot view financial amounts
+  const filtered = canViewFinancialAmounts(req.user!)
+    ? rows
+    : rows.filter((r) => !DOCUMENT_SPEC_MAP[String(r.document_type)]?.financeOnly);
+
+  res.json({ documents: filtered });
+});
+
+logisticsFinanceRouter.post('/documents/generate', requireAuth, requirePermission('documents.generate'), (req: AuthedRequest, res) => {
+  const { docType, refId, batchId } = req.body || {};
+  if (!docType || !refId) {
+    res.status(400).json({ error: 'docType and refId are required.' });
+    return;
+  }
+
+  const out = generateDocumentInstance({
+    docType: String(docType),
+    refId: String(refId),
+    user: req.user!,
+    batchId: batchId ? String(batchId) : null,
+    ip: req.ip,
+  });
+
+  if (!out.ok) {
+    res.status(out.code).json({ error: out.error });
+    return;
+  }
+  res.status(201).json(out);
+});
+
+logisticsFinanceRouter.get('/documents/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (!hasPermission(req.user!, 'print.execute') && !hasPermission(req.user!, 'documents.generate')) {
+    res.status(403).json({ error: 'Permission denied: print.execute or documents.generate required.' });
+    return;
+  }
+
+  const inst = db
+    .prepare('SELECT * FROM document_instances WHERE id = ? OR document_number = ?')
+    .get(req.params.id, req.params.id) as Record<string, any> | undefined;
+  if (!inst) {
+    res.status(404).json({ error: 'Document instance not found.' });
+    return;
+  }
+
+  if (DOCUMENT_SPEC_MAP[String(inst.document_type)]?.financeOnly && !canViewFinancialAmounts(req.user!)) {
+    res.status(403).json({ error: 'Financial document snapshot is restricted for this department.' });
+    return;
+  }
+
+  let snapshot: Record<string, any> = {};
+  try {
+    snapshot = JSON.parse(String(inst.snapshot_json || '{}'));
+  } catch {
+    snapshot = {};
+  }
+
+  const { snapshot_json: _raw, ...meta } = inst;
+  res.json({ instance: meta, snapshot });
+});
+
+logisticsFinanceRouter.post('/documents/:id/print', requireAuth, requirePermission('print.execute'), (req: AuthedRequest, res) => {
+  const { copies, printerName } = req.body || {};
+  const idempotencyKey = String(req.body?.idempotencyKey || req.headers['x-idempotency-key'] || '').trim() || null;
+
+  const out = recordDocumentInstancePrint({
+    instanceId: String(req.params.id),
+    user: req.user!,
+    copies: copies ? Number(copies) : 1,
+    printerName: printerName ? String(printerName) : 'Isolated Document Print',
+    idempotencyKey,
+    ip: req.ip,
+  });
+
+  if (!out.ok) {
+    res.status(out.code).json({ error: out.error });
+    return;
+  }
+  res.status(out.idempotentReplay ? 200 : 201).json(out);
+});
+
+logisticsFinanceRouter.post('/documents/:id/cancel', requireAuth, requirePermission('documents.cancel'), (req: AuthedRequest, res) => {
+  const reason = String(req.body?.reason || '').trim();
+  const out = cancelDocumentInstance({
+    instanceId: String(req.params.id),
+    user: req.user!,
+    reason: reason || 'Cancelled by supervisor',
+    ip: req.ip,
+  });
+
+  if (!out.ok) {
+    res.status(out.code).json({ error: out.error });
+    return;
+  }
+  res.json(out);
 });
 
 // --- 16 OPERATIONAL & FINANCIAL REPORTS ---
@@ -1367,14 +1533,16 @@ logisticsFinanceRouter.get('/reports/:reportType', requireAuth, requirePermissio
     case 'inventory_movements':
       rows = db
         .prepare(
-          `SELECT tx_number, timestamp, product_code, warehouse_id, tx_type, quantity, unit_cost, ref_doc_type, ref_doc_number, user_name, reason
-           FROM inventory_transactions WHERE 1=1
-           ${warehouseId ? 'AND warehouse_id = ?' : ''}
-           ${dateFrom ? 'AND timestamp >= ?' : ''}
-           ${dateTo ? 'AND timestamp <= ?' : ''}
-           ORDER BY timestamp DESC LIMIT 200`
+          `SELECT movement_number, movement_date, movement_time, item_code, item_description, barcode, quantity,
+                  source_warehouse_name, source_location_code, dest_warehouse_name, dest_location_code,
+                  movement_type, reference_number, employee_name, supervisor_name, approval_status, movement_status, comments
+           FROM location_movements WHERE 1=1
+           ${warehouseId ? 'AND (source_warehouse_id = ? OR dest_warehouse_id = ?)' : ''}
+           ${dateFrom ? 'AND movement_date >= ?' : ''}
+           ${dateTo ? 'AND movement_date <= ?' : ''}
+           ORDER BY created_at DESC, id DESC LIMIT 200`
         )
-        .all(...[warehouseId, dateFrom, dateTo ? dateTo + ' 23:59:59' : ''].filter(Boolean));
+        .all(...[...(warehouseId ? [warehouseId, warehouseId] : []), dateFrom, dateTo].filter(Boolean));
       break;
     case 'customer_balances':
       rows = db

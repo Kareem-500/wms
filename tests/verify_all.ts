@@ -40,7 +40,7 @@ async function runTests() {
   }
 
   try {
-    console.log('--- APT ERP + WMS: Running 25 Mandatory Automated Test Suites ---');
+    console.log('--- APT ERP + WMS: Running 34 Mandatory Automated Test Suites ---');
 
     // TEST 0: Auth status + First-run Admin Bootstrap
     const st = await api('/auth/status');
@@ -978,7 +978,7 @@ async function runTests() {
       ['packing_list', soNum1],
       ['bill_of_lading', 'SO-2026-0005'],
       ['pod', 'SO-2026-0005'],
-      ['container_receiving_report', 'PO-2026-0001'],
+      ['container_receiving_report', 'PO-2026-0002'],
       ['stock_transfer', 'TRF-2026-0001'],
     ];
     for (const [docType, ref] of templatesToVerify) {
@@ -998,7 +998,534 @@ async function runTests() {
     assert.equal((searchWh.data.invoices as Array<unknown>).length, 0, 'Warehouse role must not receive financial invoices in global search');
     console.log('✓ Test 25 passed: All 8 core document templates & RBAC-safe Global Search verified');
 
-    console.log('\nALL 25 MANDATORY TEST SUITES PASSED SUCCESSFULLY.');
+    // =========================================================================
+    // TEST 26: Inbound PO Stage Gating + Automatic RECEIVING/PUTAWAY Location Traceability
+    // =========================================================================
+    const newPo = await api('/purchasing', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        supplierId: 'SUP-001',
+        warehouseId: 'WH-ANS1',
+        expectedDate: '2026-04-20',
+        lines: [{ productId: 'ITEM-001', quantity: 40 }],
+      },
+    });
+    assert.equal(newPo.status, 201);
+    const po26Id = String(newPo.data.id);
+    const po26Num = String(newPo.data.poNumber);
+
+    // Must block receiving & inspection docs BEFORE receiving is recorded
+    const rcvBefore = await api(`/print/document/warehouse_receiving_report/${po26Num}`, { token: adminToken });
+    assert.equal(rcvBefore.status, 422, 'Warehouse receiving report must be blocked before receiving');
+    const inspBefore = await api(`/print/document/container_receiving_inspection/${po26Num}`, { token: adminToken });
+    assert.equal(inspBefore.status, 422, 'Container inspection report must be blocked before receiving');
+
+    const po26Recv = await api(`/purchasing/${po26Id}/receive`, {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        destLocationId: 'LOC-C02',
+        containerNumber: 'MSCU-998877',
+        sealNumber: 'SL-445566',
+        inspectionStatus: 'Passed',
+        inspectionNotes: 'All 40 cartons intact and scanned',
+      },
+    });
+    assert.equal(po26Recv.status, 200);
+    assert.equal(po26Recv.data.destLocationCode, 'ANS1-Z1-A01-R01-S2-B02');
+
+    // Verify both RECEIVING and PUTAWAY movements exist with all 16 mandatory fields
+    const poMoves = await api(`/locations/movements?search=${encodeURIComponent(String(po26Recv.data.grnRef))}`, { token: adminToken });
+    assert.equal(poMoves.status, 200);
+    const mvTypes = (poMoves.data.movements as Array<Record<string, any>>).map((m) => m.movement_type);
+    assert.ok(mvTypes.includes('RECEIVING'), 'RECEIVING location movement must be recorded');
+    assert.ok(mvTypes.includes('PUTAWAY'), 'PUTAWAY location movement must be recorded');
+    const sampleMv = (poMoves.data.movements as Array<Record<string, any>>)[0];
+    for (const field of [
+      'item_code', 'item_description', 'barcode', 'quantity',
+      'source_location_code', 'dest_warehouse_id', 'dest_location_code',
+      'movement_type', 'reference_number', 'employee_name', 'supervisor_name',
+      'movement_date', 'movement_time', 'movement_status', 'comments',
+    ]) {
+      assert.ok(sampleMv[field] !== undefined, `Location movement must contain field ${field}`);
+    }
+
+    const rcvAfter = await api(`/print/document/warehouse_receiving_report/${po26Num}`, { token: adminToken });
+    assert.equal(rcvAfter.status, 200);
+    assert.equal(rcvAfter.data.orientation, 'landscape');
+    assert.equal(rcvAfter.data.lines[0].dest_location_code, 'ANS1-Z1-A01-R01-S2-B02');
+
+    const inspAfter = await api(`/print/document/container_receiving_inspection/${po26Num}`, { token: adminToken });
+    assert.equal(inspAfter.status, 200);
+    assert.equal(inspAfter.data.orientation, 'landscape');
+    assert.equal(inspAfter.data.purchaseOrder.container_number, 'MSCU-998877');
+    console.log('✓ Test 26 passed: PO receiving stage gating, RECEIVING+PUTAWAY 16-field traceability & landscape reports verified');
+
+    // =========================================================================
+    // TEST 27: Partial Quantity Location Move + Per-Location Live Balance Integrity
+    // =========================================================================
+    const balBeforeRes = await api('/locations/balances?warehouseId=WH-ANS1&productId=ITEM-001', { token: adminToken });
+    assert.equal(balBeforeRes.status, 200);
+    const balListBefore = balBeforeRes.data.balances as Array<Record<string, any>>;
+    const c02Before = Number(balListBefore.find((b) => b.location_id === 'LOC-C02')?.physical_qty || 0);
+    const c01Before = Number(balListBefore.find((b) => b.location_id === 'LOC-C01')?.physical_qty || 0);
+    assert.ok(c02Before >= 40, 'LOC-C02 must have at least 40 units after PO receipt');
+
+    // Move partial quantity (15 units) from LOC-C02 -> LOC-C01
+    const partMove = await api('/locations/movements', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS1',
+        sourceLocationId: 'LOC-C02',
+        destWarehouseId: 'WH-ANS1',
+        destLocationId: 'LOC-C01',
+        quantity: 15,
+        movementType: 'BIN_MOVE',
+        comments: 'Partial replenishment to fast-pick face',
+        idempotencyKey: 'partial-move-test-27',
+      },
+    });
+    assert.equal(partMove.status, 201);
+    assert.equal(partMove.data.movementStatus, 'Posted');
+    assert.equal(partMove.data.sourceRemainingQty, c02Before - 15);
+    assert.equal(partMove.data.destNewQty, c01Before + 15);
+    const postedMoveNum = String(partMove.data.movementNumber);
+
+    // Duplicate idempotent posting must replay 200 without double-moving stock
+    const partMoveReplay = await api('/locations/movements', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS1',
+        sourceLocationId: 'LOC-C02',
+        destWarehouseId: 'WH-ANS1',
+        destLocationId: 'LOC-C01',
+        quantity: 15,
+        movementType: 'BIN_MOVE',
+        idempotencyKey: 'partial-move-test-27',
+      },
+    });
+    assert.equal(partMoveReplay.status, 200);
+    assert.equal(partMoveReplay.data.idempotentReplay, true);
+
+    const ledgerWithHistory = await api('/inventory/ITEM-001/ledger', { token: adminToken });
+    assert.equal(ledgerWithHistory.status, 200);
+    assert.ok(Array.isArray(ledgerWithHistory.data.locationHistory) && ledgerWithHistory.data.locationHistory.length >= 2);
+    console.log('✓ Test 27 passed: Partial quantity bin move, live balance accuracy, idempotency replay & ledger locationHistory verified');
+
+    // =========================================================================
+    // TEST 28: Validation Gates (Frozen, Unauthorized WH, Over-Qty, Capacity, Pending/Reject/Cancel)
+    // =========================================================================
+    // 1. Frozen / Blocked destination bin (LOC-C05 is blocked quarantine)
+    const frozenMove = await api('/locations/movements', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS1',
+        sourceLocationId: 'LOC-C02',
+        destWarehouseId: 'WH-ANS1',
+        destLocationId: 'LOC-C05',
+        quantity: 2,
+      },
+    });
+    assert.equal(frozenMove.status, 422, 'Blocked/frozen destination bin must be rejected');
+
+    // 2. Unauthorized warehouse for WH-ANS1 picker trying to move in WH-ANS2
+    const unauthWhMove = await api('/locations/movements', {
+      method: 'POST',
+      token: wh1Token,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS2',
+        sourceLocationId: 'LOC-A01',
+        destWarehouseId: 'WH-ANS2',
+        destLocationId: 'LOC-A02',
+        quantity: 2,
+      },
+    });
+    assert.equal(unauthWhMove.status, 403, 'Unauthorized warehouse move must return 403');
+
+    // 3. Exceeding available quantity
+    const overQtyMove = await api('/locations/movements', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS1',
+        sourceLocationId: 'LOC-C02',
+        destWarehouseId: 'WH-ANS1',
+        destLocationId: 'LOC-C01',
+        quantity: 999999,
+      },
+    });
+    assert.equal(overQtyMove.status, 422, 'Moving more than available quantity must fail 422');
+
+    // 4. Destination capacity overflow
+    const capDown = await api('/locations/LOC-C04/capacity', {
+      method: 'PATCH',
+      token: adminToken,
+      body: { maxCapacity: 5 },
+    });
+    assert.equal(capDown.status, 200);
+    const capOverflow = await api('/locations/movements', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS1',
+        sourceLocationId: 'LOC-C02',
+        destWarehouseId: 'WH-ANS1',
+        destLocationId: 'LOC-C04',
+        quantity: 10,
+      },
+    });
+    assert.equal(capOverflow.status, 422, 'Exceeding destination bin max_capacity must fail 422');
+    await api('/locations/LOC-C04/capacity', { method: 'PATCH', token: adminToken, body: { maxCapacity: 10000 } });
+
+    // 5. Pending movement MUST NOT alter stock; location_movement doc blocked 422 while Pending; Rejected/Cancelled leave stock unchanged
+    const balPrePending = await api('/locations/balances?warehouseId=WH-ANS1&productId=ITEM-001', { token: adminToken });
+    const prePendC02 = Number((balPrePending.data.balances as Array<Record<string, any>>).find((b) => b.location_id === 'LOC-C02')?.physical_qty || 0);
+
+    const pendRes = await api('/locations/movements', {
+      method: 'POST',
+      token: wh1Token,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS1',
+        sourceLocationId: 'LOC-C02',
+        destWarehouseId: 'WH-ANS1',
+        destLocationId: 'LOC-C01',
+        quantity: 5,
+        requireApproval: true,
+        comments: 'Needs supervisor sign-off',
+      },
+    });
+    assert.equal(pendRes.status, 201);
+    assert.equal(pendRes.data.movementStatus, 'Pending');
+
+    // Pending movement doc MUST be blocked (422)
+    const pendDocBlocked = await api(`/print/document/location_movement/${pendRes.data.movementNumber}`, { token: adminToken });
+    assert.equal(pendDocBlocked.status, 422, 'Location movement document must be blocked while Pending');
+
+    // Verify stock untouched
+    const balDuringPending = await api('/locations/balances?warehouseId=WH-ANS1&productId=ITEM-001', { token: adminToken });
+    const duringPendC02 = Number((balDuringPending.data.balances as Array<Record<string, any>>).find((b) => b.location_id === 'LOC-C02')?.physical_qty || 0);
+    assert.equal(duringPendC02, prePendC02, 'Pending movement must NOT mutate stock balance');
+
+    // Picker without transfers.approve cannot approve
+    const unauthApprove = await api(`/locations/movements/${pendRes.data.movementId}/approve`, { method: 'POST', token: wh1Token, body: {} });
+    assert.equal(unauthApprove.status, 403);
+
+    // Reject pending movement -> stock stays unchanged
+    const rejRes = await api(`/locations/movements/${pendRes.data.movementId}/reject`, {
+      method: 'POST',
+      token: adminToken,
+      body: { reason: 'Incorrect target bin' },
+    });
+    assert.equal(rejRes.status, 200);
+    const balAfterReject = await api('/locations/balances?warehouseId=WH-ANS1&productId=ITEM-001', { token: adminToken });
+    assert.equal(
+      Number((balAfterReject.data.balances as Array<Record<string, any>>).find((b) => b.location_id === 'LOC-C02')?.physical_qty || 0),
+      prePendC02,
+      'Rejected movement must NOT mutate stock'
+    );
+
+    // Create second pending movement & approve -> stock updates atomically & document unlocks 200!
+    const pendRes2 = await api('/locations/movements', {
+      method: 'POST',
+      token: wh1Token,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS1',
+        sourceLocationId: 'LOC-C02',
+        destWarehouseId: 'WH-ANS1',
+        destLocationId: 'LOC-C01',
+        quantity: 5,
+        requireApproval: true,
+      },
+    });
+    assert.equal(pendRes2.status, 201);
+    const apprRes = await api(`/locations/movements/${pendRes2.data.movementId}/approve`, {
+      method: 'POST',
+      token: adminToken,
+      body: { comments: 'Approved by Warehouse Manager' },
+    });
+    assert.equal(apprRes.status, 200);
+    const locMoveDocOk = await api(`/print/document/location_movement/${pendRes2.data.movementNumber}`, { token: adminToken });
+    assert.equal(locMoveDocOk.status, 200);
+    assert.equal(locMoveDocOk.data.movement.movement_status, 'Posted');
+    console.log('✓ Test 28 passed: Frozen bin, unauthorized WH, over-qty, capacity overflow & Pending/Reject/Approve stock isolation verified');
+
+    // =========================================================================
+    // TEST 29: Inter-Warehouse Transfer Traceability & transfer_receipt Stage Gating
+    // =========================================================================
+    const newTrf = await api('/transfers', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        fromWarehouseId: 'WH-ANS1',
+        toWarehouseId: 'WH-ANS2',
+        notes: 'Replenish Anshas 2',
+        lines: [{ productId: 'ITEM-001', quantity: 5 }],
+      },
+    });
+    assert.equal(newTrf.status, 201);
+    const trf29Id = String(newTrf.data.id);
+    const trf29Num = String(newTrf.data.transferNumber);
+
+    // transfer_receipt blocked 422 before Received
+    const trfRecPre = await api(`/print/document/transfer_receipt/${trf29Num}`, { token: adminToken });
+    assert.equal(trfRecPre.status, 422, 'Transfer Receipt must be blocked while Pending Approval');
+
+    // Picker without transfers.approve denied dispatch
+    const trfUnauthDisp = await api(`/transfers/${trf29Id}/dispatch`, { method: 'POST', token: wh1Token });
+    assert.equal(trfUnauthDisp.status, 403);
+
+    const trfDisp = await api(`/transfers/${trf29Id}/dispatch`, { method: 'POST', token: adminToken });
+    assert.equal(trfDisp.status, 200);
+    const trfRecInTransit = await api(`/print/document/transfer_receipt/${trf29Num}`, { token: adminToken });
+    assert.equal(trfRecInTransit.status, 422, 'Transfer Receipt must be blocked while In-Transit');
+
+    const trfRecv = await api(`/transfers/${trf29Id}/receive`, {
+      method: 'POST',
+      token: adminToken,
+      body: { destLocationId: 'LOC-A01' },
+    });
+    assert.equal(trfRecv.status, 200);
+
+    const trfRecOk = await api(`/print/document/transfer_receipt/${trf29Num}`, { token: adminToken });
+    assert.equal(trfRecOk.status, 200);
+    assert.equal(trfRecOk.data.lines[0].dest_location_code, 'ANS2-Z1-A01-R01-S1-B01');
+    assert.ok(trfRecOk.data.lines[0].source_location_code);
+    console.log('✓ Test 29 passed: Inter-warehouse transfer approval RBAC, location traceability & transfer_receipt stage gating verified');
+
+    // =========================================================================
+    // TEST 30: Order Operational Stage Gating (Picking Confirm, Packing, BOL, POD)
+    // =========================================================================
+    const draftOrd = await api('/orders', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        customerId: 'CUST-001',
+        warehouseId: 'WH-ANS1',
+        deliveryMethod: 'Customer Warehouse Delivery',
+        priority: 'Normal',
+        lines: [{ productId: 'ITEM-001', warehouseId: 'WH-ANS1', orderedQty: 2 }],
+      },
+    });
+    assert.equal(draftOrd.status, 201);
+    const draftOrdNum = String(draftOrd.data.orderNumber);
+
+    for (const blockedDoc of ['picking_confirmation', 'packing_list', 'bill_of_lading', 'pod']) {
+      const r = await api(`/print/document/${blockedDoc}/${draftOrdNum}`, { token: adminToken });
+      assert.equal(r.status, 422, `${blockedDoc} must be blocked (422) on unfulfilled order ${draftOrdNum}`);
+    }
+    console.log('✓ Test 30 passed: Strict backend operational stage gates blocked premature picking_confirmation, packing_list, BOL & POD');
+
+    // =========================================================================
+    // TEST 31: Immutable Document Snapshot Lifecycle, Zero Stock Mutation on Print & Reprint/Cancel RBAC
+    // =========================================================================
+    const genSnap = await api('/documents/generate', {
+      method: 'POST',
+      token: adminToken,
+      body: { docType: 'location_movement', refId: postedMoveNum },
+    });
+    assert.equal(genSnap.status, 201);
+    const snapId = String(genSnap.data.instance.id);
+    assert.equal(genSnap.data.instance.status, 'Generated');
+    const origSnapDest = genSnap.data.snapshot.movement.dest_location_code;
+
+    // Count inventory transactions & location movements before printing
+    const txBeforePrint = (await api('/inventory/transactions?page=1&pageSize=1', { token: adminToken })).data.total;
+    const mvBeforePrint = ((await api('/locations/movements', { token: adminToken })).data.movements as Array<unknown>).length;
+
+    // First print succeeds
+    const print1 = await api(`/documents/${snapId}/print`, {
+      method: 'POST',
+      token: wh1Token,
+      body: { idempotencyKey: 'doc-inst-print-1' },
+    });
+    assert.equal(print1.status, 201);
+    assert.equal(print1.data.status, 'Printed');
+    assert.equal(print1.data.printAttempts, 1);
+
+    // Picker lacks print.reprint -> denied 403 on reprint!
+    const reprintDenied = await api(`/documents/${snapId}/print`, {
+      method: 'POST',
+      token: wh1Token,
+      body: { idempotencyKey: 'doc-inst-reprint-denied' },
+    });
+    assert.equal(reprintDenied.status, 403, 'Picker without print.reprint must be denied reprint');
+
+    // Admin reprints cleanly
+    const reprintOk = await api(`/documents/${snapId}/print`, {
+      method: 'POST',
+      token: adminToken,
+      body: { idempotencyKey: 'doc-inst-reprint-ok' },
+    });
+    assert.equal(reprintOk.status, 201);
+    assert.equal(reprintOk.data.printAttempts, 2);
+    assert.equal(reprintOk.data.isReprint, true);
+
+    // Verify ZERO inventory transactions or location movements were created by printing/reprinting
+    const txAfterPrint = (await api('/inventory/transactions?page=1&pageSize=1', { token: adminToken })).data.total;
+    const mvAfterPrint = ((await api('/locations/movements', { token: adminToken })).data.movements as Array<unknown>).length;
+    assert.equal(txAfterPrint, txBeforePrint, 'Printing/reprinting MUST NOT create inventory transactions');
+    assert.equal(mvAfterPrint, mvBeforePrint, 'Printing/reprinting MUST NOT create location movements');
+
+    // Move stock elsewhere AFTER snapshot was generated -> verify stored snapshot remains immutable!
+    await api('/locations/movements', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        productId: 'ITEM-001',
+        sourceWarehouseId: 'WH-ANS1',
+        sourceLocationId: 'LOC-C01',
+        destWarehouseId: 'WH-ANS1',
+        destLocationId: 'LOC-C04',
+        quantity: 2,
+      },
+    });
+    const fetchedSnap = await api(`/documents/${snapId}`, { token: adminToken });
+    assert.equal(fetchedSnap.status, 200);
+    assert.equal(fetchedSnap.data.snapshot.movement.dest_location_code, origSnapDest, 'Historical document snapshot must never mutate');
+
+    // Picker lacks documents.cancel -> 403; Admin cancels -> subsequent print blocked 422
+    const cancelDenied = await api(`/documents/${snapId}/cancel`, { method: 'POST', token: wh1Token, body: { reason: 'Try' } });
+    assert.equal(cancelDenied.status, 403);
+    const cancelOk = await api(`/documents/${snapId}/cancel`, { method: 'POST', token: adminToken, body: { reason: 'Superseded' } });
+    assert.equal(cancelOk.status, 200);
+    const printCancelled = await api(`/documents/${snapId}/print`, { method: 'POST', token: adminToken, body: {} });
+    assert.equal(printCancelled.status, 422, 'Cancelled document must be blocked from printing');
+    console.log('✓ Test 31 passed: Immutable snapshot preservation, print/reprint/cancel RBAC & zero inventory side effects verified');
+
+    // =========================================================================
+    // TEST 32: All 17+ Operational Document Templates, Contextual Locations, A4 Orientation & POD Bin Exclusion
+    // =========================================================================
+    const adjForDoc = await api('/inventory/adjust', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        productId: 'ITEM-001',
+        warehouseId: 'WH-ANS1',
+        locationId: 'LOC-C01',
+        quantityDelta: 1,
+        reason: 'Cycle reconciliation sample',
+        idempotencyKey: 'adj-doc-test-32',
+      },
+    });
+    assert.equal(adjForDoc.status, 200);
+
+    const allDocChecks: Array<[string, string, 'portrait' | 'landscape']> = [
+      ['sales_order', soNum1, 'portrait'],
+      ['picking_list', soNum1, 'portrait'],
+      ['picking_confirmation', soNum1, 'portrait'],
+      ['packing_list', soNum1, 'portrait'],
+      ['proforma_invoice', soNum1, 'portrait'],
+      ['customer_invoice', soNum1, 'portrait'],
+      ['delivery_permission', soNum1, 'portrait'],
+      ['bill_of_lading', 'SO-2026-0005', 'portrait'],
+      ['pod', 'SO-2026-0005', 'portrait'],
+      ['warehouse_receiving_report', po26Num, 'landscape'],
+      ['container_receiving_inspection', po26Num, 'landscape'],
+      ['stock_transfer', trf29Num, 'portrait'],
+      ['transfer_receipt', trf29Num, 'portrait'],
+      ['location_movement', postedMoveNum, 'portrait'],
+      ['inventory_adjustment', String(adjForDoc.data.txNumber), 'portrait'],
+      ['stock_transaction_report', 'ALL', 'landscape'],
+      ['return_receipt', 'RMA-2026-0001', 'portrait'],
+    ];
+
+    for (const [docType, ref, expectedOrientation] of allDocChecks) {
+      const r = await api(`/print/document/${docType}/${ref}`, { token: adminToken });
+      assert.equal(r.status, 200, `Document ${docType} (${ref}) must return 200`);
+      assert.equal(r.data.paperSize, 'A4', `${docType} must specify paperSize A4`);
+      assert.equal(r.data.orientation, expectedOrientation, `${docType} must use ${expectedOrientation} orientation`);
+      if (docType === 'pod') {
+        assert.ok(r.data.order.customer_address, 'POD must show customer delivery destination');
+        assert.equal(r.data.picking, null, 'POD must NOT include internal picking data');
+        assert.equal(r.data.lines[0].source_location_code, undefined, 'POD must NOT display internal warehouse stock bin');
+      }
+      if (docType === 'picking_list') {
+        assert.ok(r.data.lines[0].source_location_code, 'Picking list must show source picking bin');
+      }
+      if (docType === 'packing_list') {
+        assert.ok(r.data.packing.packing_location_code, 'Packing document must show packing location');
+      }
+    }
+    console.log('✓ Test 32 passed: All 17 document templates, A4 portrait/landscape rules, contextual locations & POD bin exclusion verified');
+
+    // =========================================================================
+    // TEST 33: Batch Print Partial Failure + Authorized Retry Recovery
+    // =========================================================================
+    const unrecvTrf = await api('/transfers', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        fromWarehouseId: 'WH-ANS1',
+        toWarehouseId: 'WH-ANS2',
+        lines: [{ productId: 'ITEM-001', quantity: 2 }],
+      },
+    });
+    assert.equal(unrecvTrf.status, 201);
+    const unrecvTrfId = String(unrecvTrf.data.id);
+    const unrecvTrfNum = String(unrecvTrf.data.transferNumber);
+
+    const batchPartial = await api('/print/documents/batch', {
+      method: 'POST',
+      token: adminToken,
+      body: { docType: 'transfer_receipt', refIds: [trf29Num, unrecvTrfNum] },
+    });
+    assert.equal(batchPartial.status, 200);
+    assert.equal(batchPartial.data.readyCount, 1);
+    assert.equal(batchPartial.data.skippedCount, 1);
+    assert.equal(batchPartial.data.skipped[0].refId, unrecvTrfNum);
+
+    // Complete dispatch & receipt of the failed transfer, then retry failed batch items
+    await api(`/transfers/${unrecvTrfId}/dispatch`, { method: 'POST', token: adminToken });
+    await api(`/transfers/${unrecvTrfId}/receive`, { method: 'POST', token: adminToken });
+
+    const batchRetry = await api('/print/documents/batch/retry', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        docType: 'transfer_receipt',
+        failedRefIds: [unrecvTrfNum],
+        originalBatchId: batchPartial.data.batchId,
+      },
+    });
+    assert.equal(batchRetry.status, 200);
+    assert.equal(batchRetry.data.readyCount, 1);
+    assert.equal(batchRetry.data.skippedCount, 0);
+    console.log('✓ Test 33 passed: Batch partial failure reporting & authorized retry recovery verified');
+
+    // =========================================================================
+    // TEST 34: Isolated Print Engine Hygiene (Zero Raw window.print() in App Components)
+    // =========================================================================
+    const componentsDir = path.join(originalCwd, 'src', 'components');
+    const scanWindowPrint = (dir: string): string[] => {
+      const hits: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) hits.push(...scanWindowPrint(full));
+        else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+          const content = fs.readFileSync(full, 'utf8');
+          if (/window\.print\s*\(/.test(content)) hits.push(full);
+        }
+      }
+      return hits;
+    };
+    const rawPrintLeaks = scanWindowPrint(componentsDir);
+    assert.equal(rawPrintLeaks.length, 0, `Raw window.print() found in components: ${rawPrintLeaks.join(', ')}`);
+    assert.ok(fs.existsSync(path.join(originalCwd, 'src', 'services', 'isolatedPrintEngine.ts')));
+    console.log('✓ Test 34 passed: Zero raw window.print() calls in UI components; isolated document print engine verified');
+
+    console.log('\nALL 34 MANDATORY TEST SUITES PASSED SUCCESSFULLY.');
   } finally {
     server.close();
     process.chdir(originalCwd);
